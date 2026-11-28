@@ -97,6 +97,21 @@ def test_advisor_prompt_uses_only_supplied_universe_and_holdings():
     assert all(heading in prompt for heading in ADVISOR_HEADINGS)
 
 
+def test_advisor_prompt_bounds_candidate_rows_for_provider():
+    rows = [{"symbol": f"S{i:03d}", "price": i + 1} for i in range(120)]
+    holdings = [
+        {"symbol": "HLD", "weight_pct": 40.0, "industry": None, "correlation": None}
+    ]
+
+    prompt = advisor_report_prompt(rows, 5, holdings, None)
+
+    assert "S000" in prompt and "S099" in prompt
+    assert "S100" not in prompt and "S119" not in prompt
+    assert "bounded subset" in prompt
+    assert "20" in prompt
+    assert "HLD" in prompt
+
+
 from stonks.advisor import advisor_candidate_rows, build_what_if, universe_fingerprint
 
 
@@ -220,19 +235,20 @@ def test_queue_backtest_settings_defaults_to_streamlit_session_state(monkeypatch
 
 
 from stonks import report_view
-from stonks.report import ADVISOR_MAX_TOKENS, ADVISOR_SYSTEM_INSTRUCTION
+from stonks.report import ADVISOR_SYSTEM_INSTRUCTION
 
 
 def test_request_advisor_report_uses_advisor_instruction(monkeypatch):
     seen = {}
 
-    def fake_cached(prompt, api_key, model, system_instruction, max_tokens):
+    def fake_cached(prompt, api_key, model, system_instruction, max_tokens, reasoning):
         seen.update(
             prompt=prompt,
             api_key=api_key,
             model=model,
             system_instruction=system_instruction,
             max_tokens=max_tokens,
+            reasoning=reasoning,
         )
         return "{}"
 
@@ -243,7 +259,8 @@ def test_request_advisor_report_uses_advisor_instruction(monkeypatch):
         "api_key": "key",
         "model": "model",
         "system_instruction": ADVISOR_SYSTEM_INSTRUCTION,
-        "max_tokens": ADVISOR_MAX_TOKENS,
+        "max_tokens": 4096,
+        "reasoning": {"enabled": False},
     }
 
 

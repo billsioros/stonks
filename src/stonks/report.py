@@ -29,6 +29,7 @@ __all__ = [
     "ADVISOR_CAP_WARNING",
     "ADVISOR_HEADINGS",
     "ADVISOR_MAX_TOKENS",
+    "ADVISOR_PROMPT_MAX_CANDIDATES",
     "ADVISOR_SECTIONS",
     "ADVISOR_SYSTEM_INSTRUCTION",
     "REPORT_MODEL",
@@ -240,7 +241,8 @@ ADVISOR_SYSTEM_INSTRUCTION: str = (
     "This is research support, not financial advice."
 )
 
-ADVISOR_MAX_TOKENS: int = 2048
+ADVISOR_MAX_TOKENS: int = 4096
+ADVISOR_PROMPT_MAX_CANDIDATES: int = 100
 ADVISOR_CAP_WARNING = "Suggested weights were scaled to 99%."
 
 
@@ -543,16 +545,21 @@ def advisor_report_prompt(
     field is named rather than guessed, and the correlation factor is passed
     through verbatim -- including `None` -- so the advisor cannot invent one.
     """
+    candidate_rows = list(rows)
+    prompt_rows = candidate_rows[:ADVISOR_PROMPT_MAX_CANDIDATES]
+    omitted = len(candidate_rows) - len(prompt_rows)
     fields = [
         (key, label)
         for key, label in _screener_columns()
-        if any(key in row for row in rows)
+        if any(key in row for row in prompt_rows)
     ]
     request = _md_table(
         ["Metric", "Value"],
         [
             ("Requested picks", str(pick_count)),
-            ("Candidate rows", str(len(rows))),
+            ("Candidate rows", str(len(candidate_rows))),
+            ("Candidate rows shown", str(len(prompt_rows))),
+            ("Candidate rows omitted", str(omitted)),
             ("Holding rows", str(len(holdings))),
             (
                 "Correlation factor",
@@ -567,7 +574,7 @@ def advisor_report_prompt(
                 str(row.get("symbol") or "-"),
                 *[_value_text(row.get(key)) for key, _ in fields],
             )
-            for row in rows
+            for row in prompt_rows
         ],
     )
     holdings_table = _md_table(
@@ -586,8 +593,10 @@ def advisor_report_prompt(
         "Return ONLY one JSON object with exactly two keys: `summary` (a "
         "markdown string) and `picks` (an array of objects with `symbol`, "
         "`weight` and `reason`). Choose picks only from the candidate symbols "
-        "below; do not introduce any other symbol. Cite every figure with its "
-        "source row and field.\n\n"
+        "below; do not introduce any other symbol. The candidates below are a "
+        "bounded subset of the current screen; "
+        f"{omitted} supplied rows were omitted to keep the prompt within the "
+        "model limit. Cite every figure with its source row and field.\n\n"
     )
     data = "\n\n".join(
         [
@@ -951,6 +960,7 @@ def request_report(
     client: OpenRouter | None = None,
     system_instruction: str = SYSTEM_INSTRUCTION,
     max_tokens: int = 1024,
+    reasoning: dict[str, Any] | None = None,
 ) -> str:
     """Send `prompt` to OpenRouter and return the reply text, or "" when absent.
 
@@ -963,14 +973,17 @@ def request_report(
         {"role": "system", "content": system_instruction},
         {"role": "user", "content": prompt},
     ]
+    send_kwargs: dict[str, Any] = {
+        "messages": messages,
+        "model": model,
+        "temperature": 0.4,
+        "max_tokens": max_tokens,
+        "stream": False,
+    }
+    if reasoning is not None:
+        send_kwargs["reasoning"] = reasoning
     owned = client if client is not None else OpenRouter(api_key=api_key)
-    result = owned.chat.send(
-        messages=messages,
-        model=model,
-        temperature=0.4,
-        max_tokens=max_tokens,
-        stream=False,
-    )
+    result = owned.chat.send(**send_kwargs)
     if not result.choices:
         return ""
     content = result.choices[0].message.content

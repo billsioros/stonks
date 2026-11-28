@@ -204,6 +204,28 @@ def test_generate_malformed_reply_shows_parse_error_and_raw(tmp_path, monkeypatc
     assert state["shortfall"] == 3
 
 
+def test_generate_empty_reply_shows_clear_provider_error(tmp_path, monkeypatch):
+    from stonks import report_view
+
+    db_path = tmp_path / "adv.db"
+    store = SQLiteStore(db_path=db_path)
+    store.replace_stocks([_stock("AAA"), _stock("BBB"), _stock("CCC")])
+    monkeypatch.setattr(report_view, "request_advisor_report", lambda *a, **k: "")
+    at = _app_with_db(db_path, monkeypatch)
+    at.session_state["advisor_pick_count"] = 3
+    next(
+        button for button in at.button if button.label == "✨ Generate recommendations"
+    ).click().run()
+    assert not at.exception, at.exception
+
+    assert any("empty reply" in str(e.value).lower() for e in at.error)
+    state = at.session_state["advisor-llm-report"]
+    assert state["report"] is None
+    assert state["raw"] == ""
+    assert "AAA" in state["prompt"]
+    assert state["shortfall"] == 3
+
+
 def test_zero_matching_rows_skips_provider(tmp_path, monkeypatch):
     from stonks import report_view
 

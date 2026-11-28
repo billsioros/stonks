@@ -611,6 +611,16 @@ def _generate_advisor_report(
         )
         return report.explain_error(exc)
 
+    if not raw.strip():
+        _store_generation_failure(
+            scope_key,
+            prompt=prompt,
+            raw=raw,
+            pick_count=pick_count,
+            fingerprint=fingerprint,
+        )
+        return "Advisor provider returned an empty reply; try Generate again."
+
     try:
         allowed_symbols = {
             str(row.get("symbol") or "").strip().upper()

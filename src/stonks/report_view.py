@@ -51,6 +51,7 @@ def _cached_report(
     model: str,
     system_instruction: str,
     max_tokens: int,
+    reasoning: dict[str, Any] | None = None,
 ) -> str:
     """Cache the reply per prompt, key, model, instruction and token budget."""
     return report.request_report(
@@ -59,6 +60,7 @@ def _cached_report(
         model=model,
         system_instruction=system_instruction,
         max_tokens=max_tokens,
+        reasoning=reasoning,
     )
 
 
@@ -70,6 +72,7 @@ def request_advisor_report(prompt: str, api_key: str, model: str) -> str:
         model,
         report.ADVISOR_SYSTEM_INSTRUCTION,
         report.ADVISOR_MAX_TOKENS,
+        reasoning={"enabled": False},
     )
 
 
