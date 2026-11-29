@@ -1,7 +1,10 @@
+import math
+
 import pytest
 
 from stonks.report import (
     ADVISOR_HEADINGS,
+    ADVISOR_PROMPT_MAX_CANDIDATES,
     AdvisorPick,
     AdvisorReport,
     parse_advisor_reply,
@@ -112,6 +115,13 @@ def test_advisor_prompt_bounds_candidate_rows_for_provider():
     assert "HLD" in prompt
 
 
+def test_prompt_tables_keep_multiline_cells_on_one_row():
+    from stonks.report import _md_table
+
+    table = _md_table(["Metric"], [["line1\nline2|pipe"]])
+    assert table.splitlines() == ["| Metric |", "| --- |", "| line1 line2\\|pipe |"]
+
+
 from stonks.advisor import advisor_candidate_rows, build_what_if, universe_fingerprint
 
 
@@ -160,6 +170,30 @@ def test_build_what_if_zero_picks_leaves_allocation_unchanged():
     assert result.after_weights == pytest.approx(result.current_weights)
     assert result.added_cash == 0.0
     assert result.cap_applied is False
+
+
+def test_build_what_if_clamps_float_overshoot_at_cap():
+    result = build_what_if(
+        [("H1", 100.0)],
+        [AdvisorPick("AAA", 1e9, "a"), AdvisorPick("BBB", 1.0, "b")],
+        [True, True],
+    )
+    assert result.cap_applied is True
+    assert result.total_target_pct <= 99.0
+    assert math.isfinite(result.after_total)
+    assert result.after_total == pytest.approx(10000.0)
+
+
+def test_prompt_allowed_symbols_matches_shown_rows_only():
+    from stonks.advisor import prompt_allowed_symbols
+
+    candidates = [
+        {"symbol": f"S{i:03d}"} for i in range(ADVISOR_PROMPT_MAX_CANDIDATES + 1)
+    ]
+    allowed = prompt_allowed_symbols(candidates)
+    assert "S000" in allowed
+    assert f"S{ADVISOR_PROMPT_MAX_CANDIDATES - 1:03d}" in allowed
+    assert f"S{ADVISOR_PROMPT_MAX_CANDIDATES:03d}" not in allowed
 
 
 def test_build_what_if_without_holdings_has_no_rail():
@@ -234,25 +268,18 @@ def test_queue_backtest_settings_defaults_to_streamlit_session_state(monkeypatch
     assert pending["allocation_mode"] == "percent"
 
 
-from stonks import report_view
+from stonks import report, report_view
 from stonks.report import ADVISOR_SYSTEM_INSTRUCTION
 
 
 def test_request_advisor_report_uses_advisor_instruction(monkeypatch):
     seen = {}
 
-    def fake_cached(prompt, api_key, model, system_instruction, max_tokens, reasoning):
-        seen.update(
-            prompt=prompt,
-            api_key=api_key,
-            model=model,
-            system_instruction=system_instruction,
-            max_tokens=max_tokens,
-            reasoning=reasoning,
-        )
+    def fake_request(prompt, **kwargs):
+        seen.update(prompt=prompt, **kwargs)
         return "{}"
 
-    monkeypatch.setattr(report_view, "_cached_report", fake_cached)
+    monkeypatch.setattr(report, "request_report", fake_request)
     assert report_view.request_advisor_report("prompt", "key", "model") == "{}"
     assert seen == {
         "prompt": "prompt",
@@ -264,6 +291,20 @@ def test_request_advisor_report_uses_advisor_instruction(monkeypatch):
     }
 
 
+def test_request_advisor_report_does_not_cache_empty_replies(monkeypatch):
+    calls = []
+
+    def fake_request(prompt, **kwargs):
+        calls.append(prompt)
+        return ""
+
+    monkeypatch.setattr(report, "request_report", fake_request)
+    report_view._cached_report.clear()
+    assert report_view.request_advisor_report("prompt", "key", "model") == ""
+    assert report_view.request_advisor_report("prompt", "key", "model") == ""
+    assert calls == ["prompt", "prompt"]
+
+
 from streamlit.testing.v1 import AppTest
 
 _DRAWER_APP = """
@@ -272,7 +313,7 @@ from stonks.report_view import render_advisor_report
 
 render_advisor_report(
     scope_key="advisor-llm-report",
-    heading="🤖 AI report",
+    heading="🧠 AI report",
     generate_clicked=False,
     generate_error=st.session_state["drawer_error"],
     cap_warning=st.session_state["drawer_cap"],
@@ -303,7 +344,7 @@ def test_render_advisor_report_shows_summary_and_warnings():
         error="provider failed",
         cap=True,
     )
-    assert any("AI report" in str(e.label) for e in at.expander)
+    assert any("🧠 AI report" in str(e.label) for e in at.expander)
     assert any("## Summary" in str(md.value) for md in at.markdown)
     assert any("Model:" in str(c.value) for c in at.caption)
     assert any("provider failed" in str(err.value) for err in at.error)
@@ -343,3 +384,67 @@ def test_render_advisor_report_debug_toggle_shows_prompt():
     toggle.set_value(True).run()
     assert not at.exception, at.exception
     assert any(code.value == "PROMPT-DEBUG" for code in at.code)
+
+
+_DRAWER_FACTORY_APP = """
+import streamlit as st
+from stonks.report_view import render_advisor_report
+
+
+def factory():
+    count = st.session_state.get("factory_count", 0) + 1
+    st.session_state["factory_count"] = count
+    return f"PROMPT-{count}"
+
+
+render_advisor_report(
+    scope_key="advisor-llm-report",
+    heading="🧠 AI report",
+    generate_clicked=False,
+    generate_error=None,
+    prompt_factory=factory,
+)
+"""
+
+_DRAWER_PASTE_ERROR_APP = """
+import streamlit as st
+from stonks.report_view import render_advisor_report
+
+
+def broken(raw):
+    raise RuntimeError("paste boom")
+
+
+render_advisor_report(
+    scope_key="advisor-llm-report",
+    heading="🧠 AI report",
+    generate_clicked=False,
+    generate_error=None,
+    paste_handler=broken,
+)
+"""
+
+
+def test_debug_prompt_is_rebuilt_when_no_result_is_stored():
+    at = AppTest.from_string(_DRAWER_FACTORY_APP, default_timeout=180)
+    at.run()
+    toggle = next(t for t in at.toggle if "Debug" in t.label)
+    toggle.set_value(True).run()
+    assert any(code.value == "PROMPT-1" for code in at.code)
+
+    at.run()
+    assert not at.exception, at.exception
+    assert any(code.value == "PROMPT-2" for code in at.code)
+
+
+def test_drawer_shows_paste_handler_failure_without_crashing():
+    at = AppTest.from_string(_DRAWER_PASTE_ERROR_APP, default_timeout=180)
+    at.run()
+    next(
+        button for button in at.button if button.label == "Use pasted response"
+    ).click().run()
+
+    assert not at.exception, at.exception
+    assert any(
+        "Could not apply pasted advisor response" in str(e.value) for e in at.error
+    )

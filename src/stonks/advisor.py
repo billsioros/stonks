@@ -13,7 +13,7 @@ import hashlib
 import json
 import math
 import os
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -36,6 +36,7 @@ __all__ = [
     "WhatIfResult",
     "advisor_candidate_rows",
     "build_what_if",
+    "prompt_allowed_symbols",
     "render_advisor_tab",
     "universe_fingerprint",
 ]
@@ -44,7 +45,7 @@ _UNIVERSE_PAGE_SIZE = 100_000
 _FULL_PERCENT = 100.0
 
 _ADVISOR_SCOPE_KEY = "advisor-llm-report"
-_ADVISOR_HEADING = "🤖 AI report"
+_ADVISOR_HEADING = "🧠 AI report"
 _ADVISOR_PICK_COUNT_KEY = "advisor_pick_count"
 _ADVISOR_GENERATE_KEY = "advisor_generate"
 _DEFAULT_PICK_COUNT = 5
@@ -143,7 +144,7 @@ def build_what_if(
 
     selected = [weight for weight, on in zip(capped, checked) if on]
     selected_symbols = tuple(str(pick.symbol) for pick, on in zip(picks, checked) if on)
-    total_target_pct = math.fsum(selected)
+    total_target_pct = min(cap_pct, max(0.0, math.fsum(selected)))
 
     fraction = total_target_pct / _FULL_PERCENT
     added_cash = current_total * fraction / (1.0 - fraction)
@@ -197,6 +198,20 @@ def advisor_candidate_rows(
     )
     held = {str(symbol).upper() for symbol in held_symbols}
     return [row for row in rows if str(row.get("symbol") or "").upper() not in held]
+
+
+def prompt_allowed_symbols(candidates: Sequence[Mapping[str, Any]]) -> set[str]:
+    """Symbols actually shown in the prompt, and the only valid picks.
+
+    `advisor_report_prompt` bounds its table to `ADVISOR_PROMPT_MAX_CANDIDATES`,
+    so validation must use the same prefix. Otherwise a model could name a
+    symbol that is in the screener pool but was never supplied in the prompt.
+    """
+    return {
+        symbol
+        for row in candidates[: report.ADVISOR_PROMPT_MAX_CANDIDATES]
+        if (symbol := str(row.get("symbol") or "").strip().upper())
+    }
 
 
 def _finite(value: Any) -> float | None:
@@ -403,9 +418,7 @@ def render_advisor_tab(store: SQLiteStore) -> None:
     pick_count = _current_pick_count()
 
     state = st.session_state.get(_ADVISOR_SCOPE_KEY)
-    stale = _is_stale(state, pick_count=pick_count, fingerprint=fingerprint)
-    if stale:
-        st.warning(_STALE_MESSAGE)
+    initial_stale = _is_stale(state, pick_count=pick_count, fingerprint=fingerprint)
 
     matching = advisor_candidate_rows(
         store,
@@ -416,6 +429,8 @@ def render_advisor_tab(store: SQLiteStore) -> None:
         held_symbols=frozenset(),
     )
     if not matching:
+        if initial_stale:
+            st.warning(_STALE_MESSAGE)
         st.warning(_NO_MATCHES_MESSAGE)
         return
 
@@ -428,6 +443,8 @@ def render_advisor_tab(store: SQLiteStore) -> None:
         held_symbols=held_symbols,
     )
     if not candidates:
+        if initial_stale:
+            st.warning(_STALE_MESSAGE)
         st.warning(_NO_NEW_MATCHES_MESSAGE)
         return
 
@@ -452,7 +469,12 @@ def render_advisor_tab(store: SQLiteStore) -> None:
             fingerprint=fingerprint,
         )
         state = st.session_state.get(_ADVISOR_SCOPE_KEY)
-        stale = _is_stale(state, pick_count=pick_count, fingerprint=fingerprint)
+
+    # Warn after Generate, so a successful refresh never pairs a stale banner
+    # with brand-new picks. Empty-pool early returns use `initial_stale`.
+    stale = _is_stale(state, pick_count=pick_count, fingerprint=fingerprint)
+    if stale:
+        st.warning(_STALE_MESSAGE)
 
     parsed = state.get("report") if isinstance(state, Mapping) else None
     # A stale result was generated for its own pick count, so keep showing all
@@ -470,7 +492,14 @@ def render_advisor_tab(store: SQLiteStore) -> None:
         and math.isfinite(holding.market_usd)
         and holding.market_usd > 0
     ]
-    picks = tuple(parsed.picks)[:display_count] if parsed is not None else ()
+    stored_picks = tuple(parsed.picks) if parsed is not None else ()
+    # Holdings may have changed since generation. Drop newly held symbols and
+    # zero-weight picks from this hypothetical view; never write to the store.
+    picks = tuple(
+        pick
+        for pick in stored_picks[:display_count]
+        if str(pick.symbol).strip().upper() not in held_symbols and pick.weight > 0
+    )
     row_by_symbol = {
         str(row.get("symbol") or "").strip().upper(): row for row in matching
     }
@@ -515,12 +544,33 @@ def render_advisor_tab(store: SQLiteStore) -> None:
             stale=stale,
             any_checked=any(checked),
         )
+
+    def _debug_prompt() -> str:
+        """Build the external-chatbot prompt fresh for this universe/count."""
+        return _build_advisor_prompt(
+            store,
+            candidates=candidates,
+            pick_count=pick_count,
+            positions=positions,
+        )
+
+    def _use_pasted_reply(raw: str) -> str | None:
+        return _apply_pasted_advisor_report(
+            raw=raw,
+            prompt_factory=_debug_prompt,
+            candidates=candidates,
+            pick_count=pick_count,
+            fingerprint=fingerprint,
+        )
+
     report_view.render_advisor_report(
         scope_key=_ADVISOR_SCOPE_KEY,
         heading=_ADVISOR_HEADING,
         generate_clicked=clicked,
         generate_error=error,
         cap_warning=what_if.cap_applied,
+        prompt_factory=_debug_prompt,
+        paste_handler=_use_pasted_reply,
     )
 
 
@@ -560,6 +610,80 @@ def _store_generation_failure(
         "fingerprint": fingerprint,
         "shortfall": pick_count,
     }
+
+
+def _store_advisor_result(
+    scope_key: str,
+    *,
+    parsed: report.AdvisorReport,
+    raw: str,
+    prompt: str,
+    pick_count: int,
+    fingerprint: str,
+) -> None:
+    """Store a parsed reply under the six keys the rest of the tab reads."""
+    st.session_state[scope_key] = {
+        "report": parsed,
+        "raw": raw,
+        "prompt": prompt,
+        "pick_count": pick_count,
+        "fingerprint": fingerprint,
+        "shortfall": max(0, pick_count - len(parsed.picks)),
+    }
+
+
+def _apply_pasted_advisor_report(
+    *,
+    raw: str,
+    prompt_factory: Callable[[], str],
+    candidates: Sequence[Mapping[str, Any]],
+    pick_count: int,
+    fingerprint: str,
+) -> str | None:
+    """Parse an externally generated reply into the same state as Generate."""
+    if not raw.strip():
+        _store_generation_failure(
+            _ADVISOR_SCOPE_KEY,
+            prompt="",
+            raw=raw,
+            pick_count=pick_count,
+            fingerprint=fingerprint,
+        )
+        return "Pasted advisor response is empty."
+
+    try:
+        prompt = prompt_factory()
+    except Exception as exc:  # noqa: BLE001 - keep the paste path usable
+        _store_generation_failure(
+            _ADVISOR_SCOPE_KEY,
+            prompt="",
+            raw=raw,
+            pick_count=pick_count,
+            fingerprint=fingerprint,
+        )
+        return f"Could not build advisor prompt: {exc}"
+
+    try:
+        parsed = report.parse_advisor_reply(raw, prompt_allowed_symbols(candidates))
+    except Exception as exc:  # noqa: BLE001 - show the raw reply plus a parse error
+        _store_generation_failure(
+            _ADVISOR_SCOPE_KEY,
+            prompt=prompt,
+            raw=raw,
+            pick_count=pick_count,
+            fingerprint=fingerprint,
+        )
+        return f"Could not parse pasted advisor response: {exc}"
+
+    _store_advisor_result(
+        _ADVISOR_SCOPE_KEY,
+        parsed=parsed,
+        raw=raw,
+        prompt=prompt,
+        pick_count=pick_count,
+        fingerprint=fingerprint,
+    )
+    return None
 
 
 def _generate_advisor_report(
@@ -622,12 +746,7 @@ def _generate_advisor_report(
         return "Advisor provider returned an empty reply; try Generate again."
 
     try:
-        allowed_symbols = {
-            str(row.get("symbol") or "").strip().upper()
-            for row in candidates
-            if str(row.get("symbol") or "").strip()
-        }
-        parsed = report.parse_advisor_reply(raw, allowed_symbols)
+        parsed = report.parse_advisor_reply(raw, prompt_allowed_symbols(candidates))
     except Exception as exc:  # noqa: BLE001 - show the raw reply plus a parse error
         _store_generation_failure(
             scope_key,
@@ -638,15 +757,14 @@ def _generate_advisor_report(
         )
         return f"Could not parse advisor response: {exc}"
 
-    shortfall = max(0, pick_count - len(parsed.picks))
-    st.session_state[scope_key] = {
-        "report": parsed,
-        "raw": raw,
-        "prompt": prompt,
-        "pick_count": pick_count,
-        "fingerprint": fingerprint,
-        "shortfall": shortfall,
-    }
+    _store_advisor_result(
+        scope_key,
+        parsed=parsed,
+        raw=raw,
+        prompt=prompt,
+        pick_count=pick_count,
+        fingerprint=fingerprint,
+    )
     return None
 
 
@@ -699,7 +817,9 @@ def _screener_industry(store: SQLiteStore, symbols: Sequence[str]) -> dict[str, 
     if not symbols:
         return {}
     rows, _, _ = store.get_stocks(
-        filters={"symbol": {"values": list(symbols)}},
+        filters={
+            "symbol": {"values": [str(symbol).strip().upper() for symbol in symbols]}
+        },
         page=1,
         page_size=len(symbols),
     )

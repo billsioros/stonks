@@ -368,11 +368,16 @@ def _pct(value: Any) -> str:
 
 
 def _md_table(headers: Sequence[str], rows: Sequence[Sequence[str]]) -> str:
-    """A markdown table with escaped pipes so a cell cannot break the table."""
+    """A markdown table whose cells stay on one line and cannot break a row."""
     head = "| " + " | ".join(headers) + " |"
     rule = "| " + " | ".join("---" for _ in headers) + " |"
     body = [
-        "| " + " | ".join(str(cell).replace("|", "\\|") for cell in row) + " |"
+        "| "
+        + " | ".join(
+            str(cell).replace("|", "\\|").replace("\r", " ").replace("\n", " ")
+            for cell in row
+        )
+        + " |"
         for row in rows
     ]
     return "\n".join([head, rule, *body])

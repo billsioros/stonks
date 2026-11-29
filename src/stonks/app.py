@@ -1472,7 +1472,7 @@ def render_screener_table() -> None:
     )
     report_view.render_llm_report(
         scope_key="screener-llm-report",
-        heading="🤖 AI report",
+        heading="🧠 AI report",
         prompt=prompt,
     )
     selection = st.dataframe(
@@ -2254,7 +2254,7 @@ def main() -> None:
     # Main content tabs; alerts live in the collapsed Notifications surface
     # and cover the active screen, the watchlist and portfolio holdings.
     tab_screener, tab_watchlist, tab_portfolio, tab_backtest, tab_advisor = st.tabs(
-        ["📊 Screener", "⭐ Watchlist", "💼 Portfolio", "🧪 Backtest", "🤖 Advisor"]
+        ["📊 Screener", "⭐ Watchlist", "💼 Portfolio", "🧪 Backtest", "🧠 Advisor"]
     )
 
     with tab_screener:

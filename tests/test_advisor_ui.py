@@ -1,8 +1,10 @@
+import json
+
 import pytest
 import streamlit as st
 from streamlit.testing.v1 import AppTest
 
-from stonks import app
+from stonks import app, report
 from stonks.advisor import universe_fingerprint
 from stonks.report import AdvisorPick, AdvisorReport
 from stonks.store import SQLiteStore
@@ -34,6 +36,24 @@ def _app_with_db(db_path, monkeypatch) -> AppTest:
     return at
 
 
+_ADVISOR_HEADINGS = (
+    "Summary",
+    "Why these picks",
+    "Fit with your portfolio",
+    "Diversification and concentration changes",
+    "Risks and what would change the ranking",
+    "TL;DR",
+)
+
+
+def _advisor_reply(picks: list[dict]) -> str:
+    summary = "\n\n".join(
+        f"## {heading}\nPasted text [Source: AAA, price]"
+        for heading in _ADVISOR_HEADINGS
+    )
+    return json.dumps({"summary": summary, "picks": picks})
+
+
 def _stored_state(picks, *, pick_count=5) -> dict:
     return {
         "report": AdvisorReport("## Summary\nAll six headings follow.", tuple(picks)),
@@ -57,7 +77,7 @@ def test_advisor_tab_comes_after_backtest(tmp_path, monkeypatch):
         "⭐ Watchlist",
         "💼 Portfolio",
         "🧪 Backtest",
-        "🤖 Advisor",
+        "🧠 Advisor",
     ]
 
 
@@ -338,3 +358,254 @@ def test_cap_warning_reaches_rail_and_drawer(tmp_path, monkeypatch):
     at.run()
     assert not at.exception, at.exception
     assert len([w for w in at.warning if "99%" in str(w.value)]) == 2
+
+
+def test_pasted_advisor_reply_drives_table_and_handoff_without_provider(
+    tmp_path, monkeypatch
+):
+    from stonks import report_view
+
+    def _forbidden(*args, **kwargs):
+        raise AssertionError("provider called for pasted advisor reply")
+
+    monkeypatch.setattr(report_view, "request_advisor_report", _forbidden)
+    db_path = tmp_path / "adv.db"
+    store = SQLiteStore(db_path=db_path)
+    store.replace_stocks([_stock("HLD", 100.0), _stock("AAA", 50.0)])
+    store.add_position("HLD", 1, 100.0)
+    at = _app_with_db(db_path, monkeypatch)
+
+    next(toggle for toggle in at.toggle if "Debug" in toggle.label).set_value(
+        True
+    ).run()
+    assert any("AAA" in code.value for code in at.code)
+
+    paste = next(
+        area for area in at.text_area if area.label == "Paste advisor response"
+    )
+    paste.set_value(
+        _advisor_reply(
+            [
+                {
+                    "symbol": "AAA",
+                    "weight": 20.0,
+                    "reason": "Growth [Source: AAA, price]",
+                },
+                {"symbol": "ZZZ", "weight": 10.0, "reason": "Unknown"},
+            ]
+        )
+    ).run()
+    next(
+        button for button in at.button if button.label == "Use pasted response"
+    ).click().run()
+
+    assert not at.exception, at.exception
+    assert any("🧠 AI report" in str(e.label) for e in at.expander)
+    assert [row["Symbol"] for row in _editor_table(at).value.to_dict("records")] == [
+        "AAA"
+    ]
+    state = at.session_state["advisor-llm-report"]
+    assert [pick.symbol for pick in state["report"].picks] == ["AAA"]
+    assert "AAA" in state["prompt"]
+    assert state["fingerprint"] == universe_fingerprint({}, "")
+    assert state["shortfall"] == 4
+    assert not any("stale" in str(warning.value).lower() for warning in at.warning)
+    handoff = next(
+        button for button in at.button if button.label == "🧪 Send to backtest"
+    )
+    assert not handoff.proto.disabled
+
+
+def test_pasted_malformed_reply_shows_clear_parse_error(tmp_path, monkeypatch):
+    db_path = tmp_path / "adv.db"
+    SQLiteStore(db_path=db_path).replace_stocks([_stock("AAA")])
+    at = _app_with_db(db_path, monkeypatch)
+
+    paste = next(
+        area for area in at.text_area if area.label == "Paste advisor response"
+    )
+    paste.set_value("NOT JSON").run()
+    next(
+        button for button in at.button if button.label == "Use pasted response"
+    ).click().run()
+
+    assert not at.exception, at.exception
+    assert any(
+        "Could not parse pasted advisor response" in str(e.value) for e in at.error
+    )
+    state = at.session_state["advisor-llm-report"]
+    assert state["report"] is None
+    assert state["raw"] == "NOT JSON"
+    assert state["shortfall"] == 5
+
+
+def test_pasted_empty_reply_shows_clear_error(tmp_path, monkeypatch):
+    db_path = tmp_path / "adv.db"
+    SQLiteStore(db_path=db_path).replace_stocks([_stock("AAA")])
+    at = _app_with_db(db_path, monkeypatch)
+
+    paste = next(
+        area for area in at.text_area if area.label == "Paste advisor response"
+    )
+    paste.set_value("   ").run()
+    next(
+        button for button in at.button if button.label == "Use pasted response"
+    ).click().run()
+
+    assert not at.exception, at.exception
+    assert any(
+        "pasted advisor response is empty" in str(e.value).lower() for e in at.error
+    )
+    state = at.session_state["advisor-llm-report"]
+    assert state["report"] is None
+    assert state["raw"] == "   "
+
+
+def test_generate_refresh_does_not_show_stale_warning(tmp_path, monkeypatch):
+    from stonks import report_view
+
+    monkeypatch.setattr(
+        report_view,
+        "request_advisor_report",
+        lambda *args, **kwargs: _advisor_reply(
+            [
+                {"symbol": "AAA", "weight": 25.0, "reason": "Growth"},
+                {"symbol": "BBB", "weight": 25.0, "reason": "Value"},
+            ]
+        ),
+    )
+    db_path = tmp_path / "adv.db"
+    store = SQLiteStore(db_path=db_path)
+    store.replace_stocks([_stock("AAA"), _stock("BBB")])
+    at = _app_with_db(db_path, monkeypatch)
+    at.session_state["advisor_pick_count"] = 2
+    at.session_state["advisor-llm-report"] = _stored_state(
+        [AdvisorPick("AAA", 20.0, "a")], pick_count=5
+    )
+    next(
+        button for button in at.button if button.label == "✨ Generate recommendations"
+    ).click().run()
+
+    assert not at.exception, at.exception
+    assert not any("stale" in str(w.value).lower() for w in at.warning)
+    state = at.session_state["advisor-llm-report"]
+    assert state["pick_count"] == 2
+    assert [pick.symbol for pick in state["report"].picks] == ["AAA", "BBB"]
+
+
+def test_paste_drops_symbol_outside_prompted_subset(tmp_path, monkeypatch):
+    db_path = tmp_path / "adv.db"
+    rows = [
+        _stock(f"S{i:03d}") for i in range(report.ADVISOR_PROMPT_MAX_CANDIDATES + 1)
+    ]
+    SQLiteStore(db_path=db_path).replace_stocks(rows)
+    at = _app_with_db(db_path, monkeypatch)
+    omitted = f"S{report.ADVISOR_PROMPT_MAX_CANDIDATES:03d}"
+    paste = next(
+        area for area in at.text_area if area.label == "Paste advisor response"
+    )
+    paste.set_value(
+        _advisor_reply(
+            [{"symbol": omitted, "weight": 20.0, "reason": "Not in the prompt"}]
+        )
+    ).run()
+    next(
+        button for button in at.button if button.label == "Use pasted response"
+    ).click().run()
+
+    assert not at.exception, at.exception
+    assert any("no valid picks" in str(e.value).lower() for e in at.error)
+    assert at.session_state["advisor-llm-report"]["report"] is None
+
+
+def test_pasted_empty_reply_does_not_build_prompt(tmp_path, monkeypatch):
+    from stonks import advisor
+
+    def _forbidden(*args, **kwargs):
+        raise AssertionError("prompt built for an empty paste")
+
+    monkeypatch.setattr(advisor, "_build_advisor_prompt", _forbidden)
+    db_path = tmp_path / "adv.db"
+    SQLiteStore(db_path=db_path).replace_stocks([_stock("AAA")])
+    at = _app_with_db(db_path, monkeypatch)
+    paste = next(
+        area for area in at.text_area if area.label == "Paste advisor response"
+    )
+    paste.set_value("   ").run()
+    next(
+        button for button in at.button if button.label == "Use pasted response"
+    ).click().run()
+
+    assert not at.exception, at.exception
+    assert any(
+        "pasted advisor response is empty" in str(e.value).lower() for e in at.error
+    )
+
+
+def test_pasted_reply_with_prompt_failure_shows_clear_error(tmp_path, monkeypatch):
+    from stonks import advisor
+
+    def _broken(*args, **kwargs):
+        raise RuntimeError("prompt boom")
+
+    monkeypatch.setattr(advisor, "_build_advisor_prompt", _broken)
+    db_path = tmp_path / "adv.db"
+    SQLiteStore(db_path=db_path).replace_stocks([_stock("AAA")])
+    at = _app_with_db(db_path, monkeypatch)
+    reply = _advisor_reply([{"symbol": "AAA", "weight": 20.0, "reason": "Growth"}])
+    paste = next(
+        area for area in at.text_area if area.label == "Paste advisor response"
+    )
+    paste.set_value(reply).run()
+    next(
+        button for button in at.button if button.label == "Use pasted response"
+    ).click().run()
+
+    assert not at.exception, at.exception
+    assert any("Could not build advisor prompt" in str(e.value) for e in at.error)
+    state = at.session_state["advisor-llm-report"]
+    assert state["report"] is None
+    assert state["raw"] == reply
+
+
+def test_newly_held_pick_drops_from_table_and_disables_handoff(tmp_path, monkeypatch):
+    db_path = tmp_path / "adv.db"
+    store = SQLiteStore(db_path=db_path)
+    store.replace_stocks(
+        [_stock("HLD", 100.0), _stock("AAA", 50.0), _stock("BBB", 50.0)]
+    )
+    store.add_position("HLD", 1, 100.0)
+    at = _app_with_db(db_path, monkeypatch)
+    at.session_state["advisor-llm-report"] = _stored_state(
+        [AdvisorPick("AAA", 20.0, "a")]
+    )
+    store.add_position("AAA", 1, 50.0)
+    at.run()
+
+    assert not at.exception, at.exception
+    editors = getattr(at, "data_editor", None) or at.dataframe
+    assert not [item for item in editors if "Weight %" in item.value.columns]
+    handoff = next(
+        button for button in at.button if button.label == "🧪 Send to backtest"
+    )
+    assert handoff.proto.disabled
+
+
+def test_zero_weight_pick_does_not_reach_handoff(tmp_path, monkeypatch):
+    db_path = tmp_path / "adv.db"
+    store = SQLiteStore(db_path=db_path)
+    store.replace_stocks([_stock("HLD", 100.0), _stock("AAA", 50.0)])
+    store.add_position("HLD", 1, 100.0)
+    at = _app_with_db(db_path, monkeypatch)
+    at.session_state["advisor-llm-report"] = _stored_state(
+        [AdvisorPick("AAA", 0.0, "a")]
+    )
+    at.run()
+
+    assert not at.exception, at.exception
+    editors = getattr(at, "data_editor", None) or at.dataframe
+    assert not [item for item in editors if "Weight %" in item.value.columns]
+    handoff = next(
+        button for button in at.button if button.label == "🧪 Send to backtest"
+    )
+    assert handoff.proto.disabled
