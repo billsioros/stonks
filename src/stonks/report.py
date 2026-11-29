@@ -226,13 +226,15 @@ ADVISOR_SECTIONS: str = (
     "\n"
     "Citations: inline every figure or claim with the source row and field it "
     "came from, e.g. `[Source: AAA, pe_ratio]` or `[Source: HLD, weight_pct]`. "
-    "A heading is not a source.\n"
+    "Use only fields shown in the tables and never emit an empty or partial "
+    "citation. A heading is not a source.\n"
 )
 
 ADVISOR_SYSTEM_INSTRUCTION: str = (
     "You are a stock-selection assistant. Return ONLY one JSON object with two "
     "keys: `summary`, a markdown string, and `picks`, an array of objects with "
-    "`symbol`, `weight` (a finite non-negative number) and `reason` (a string). "
+    "`symbol`, `weight` (target weight in the resulting portfolio as a percent: "
+    "30 means 30%, not 0.30; finite and non-negative) and `reason` (a string). "
     "Choose symbols only from the supplied candidate rows. Use only the "
     "figures provided -- do not invent data, do not make price predictions, "
     "and do not supply portfolio statistics. Cite every figure inline with "
@@ -597,7 +599,9 @@ def advisor_report_prompt(
     instruction = (
         "Return ONLY one JSON object with exactly two keys: `summary` (a "
         "markdown string) and `picks` (an array of objects with `symbol`, "
-        "`weight` and `reason`). Choose picks only from the candidate symbols "
+        "`weight` and `reason`). `weight` is the target weight in the resulting "
+        "portfolio as a percent: 30 means 30%, not 0.30. Choose picks only from "
+        "the candidate symbols "
         "below; do not introduce any other symbol. The candidates below are a "
         "bounded subset of the current screen; "
         f"{omitted} supplied rows were omitted to keep the prompt within the "

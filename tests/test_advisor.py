@@ -100,6 +100,25 @@ def test_advisor_prompt_uses_only_supplied_universe_and_holdings():
     assert all(heading in prompt for heading in ADVISOR_HEADINGS)
 
 
+def test_advisor_prompt_states_weight_units_and_bans_empty_citations():
+    prompt = advisor_report_prompt(
+        [{"symbol": "AAA", "price": 10}],
+        5,
+        [{"symbol": "HLD", "weight_pct": 60.0}],
+        None,
+    )
+    assert "as a percent" in prompt
+    assert "0.30" in prompt
+    assert "empty or partial citation" in prompt
+
+
+def test_advisor_system_instruction_states_weight_units():
+    from stonks.report import ADVISOR_SYSTEM_INSTRUCTION
+
+    assert "as a percent" in ADVISOR_SYSTEM_INSTRUCTION
+    assert "0.30" in ADVISOR_SYSTEM_INSTRUCTION
+
+
 def test_advisor_prompt_bounds_candidate_rows_for_provider():
     rows = [{"symbol": f"S{i:03d}", "price": i + 1} for i in range(120)]
     holdings = [
