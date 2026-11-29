@@ -70,6 +70,50 @@ def _editor_table(at):
     return next(item for item in editors if "Weight %" in item.value.columns)
 
 
+def _advisor_labels(at) -> list[str]:
+    """Advisor tab labels in render order (AppTest has no public order API)."""
+    main = at._tree.root[0]
+
+    def _nodes(element):
+        yield element
+        for child in vars(element).get("children", {}).values():
+            yield from _nodes(child)
+
+    for root_child in main.children.values():
+        for node in _nodes(root_child):
+            if (
+                type(node).__name__ == "Tab"
+                and getattr(node, "label", "") == "🧠 Advisor"
+            ):
+                return [
+                    str(getattr(descendant, "label", ""))
+                    for child in vars(node).get("children", {}).values()
+                    for descendant in _nodes(child)
+                    if getattr(descendant, "label", "")
+                ]
+    raise AssertionError("Advisor tab not found")
+
+
+def test_advisor_report_is_rendered_before_generate_controls(tmp_path, monkeypatch):
+    store = SQLiteStore(db_path=tmp_path / "adv.db")
+    store.replace_stocks([_stock("HLD", 100.0), _stock("AAA", 50.0)])
+    store.add_position("HLD", 1, 100.0)
+    at = _app_with_db(tmp_path / "adv.db", monkeypatch)
+    at.session_state["advisor-llm-report"] = _stored_state(
+        [AdvisorPick("AAA", 20.0, "Growth")]
+    )
+    at.run()
+    labels = _advisor_labels(at)
+    report_index = labels.index("🧠 AI report")
+    control_indexes = [
+        index
+        for index, label in enumerate(labels)
+        if label in ("How many picks?", "✨ Generate recommendations")
+    ]
+    assert report_index == 0
+    assert report_index < min(control_indexes)
+
+
 def test_advisor_tab_comes_after_backtest(tmp_path, monkeypatch):
     at = _app_with_db(tmp_path / "adv.db", monkeypatch)
     assert [tab.label for tab in at.tabs] == [

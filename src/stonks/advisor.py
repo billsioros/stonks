@@ -391,7 +391,7 @@ def _render_what_if_rail(
 
 
 def render_advisor_tab(store: SQLiteStore) -> None:
-    """Render the Advisor tab: controls, one Generate button, AI drawer.
+    """Render the Advisor tab: AI report, picks table, then the controls.
 
     Candidates are the current screener results (active filters + search,
     whole universe) minus already-held symbols. Freshness compares the stored
@@ -448,16 +448,24 @@ def render_advisor_tab(store: SQLiteStore) -> None:
         st.warning(_NO_NEW_MATCHES_MESSAGE)
         return
 
-    pick_count = int(
-        st.number_input(
-            "How many picks?",
-            key=_ADVISOR_PICK_COUNT_KEY,
-            min_value=_MIN_PICK_COUNT,
-            max_value=_MAX_PICK_COUNT,
-            value=_DEFAULT_PICK_COUNT,
+    # Reserve slots in display order; they are filled below so a Generate click
+    # can refresh state before the report and table render. Containers keep
+    # their creation order in Streamlit regardless of fill order.
+    report_slot = st.container()
+    table_slot = st.container()
+    controls_slot = st.container()
+
+    with controls_slot:
+        pick_count = int(
+            st.number_input(
+                "How many picks?",
+                key=_ADVISOR_PICK_COUNT_KEY,
+                min_value=_MIN_PICK_COUNT,
+                max_value=_MAX_PICK_COUNT,
+                value=_DEFAULT_PICK_COUNT,
+            )
         )
-    )
-    clicked = st.button("✨ Generate recommendations", key=_ADVISOR_GENERATE_KEY)
+        clicked = st.button("✨ Generate recommendations", key=_ADVISOR_GENERATE_KEY)
 
     error: str | None = None
     if clicked:
@@ -474,7 +482,8 @@ def render_advisor_tab(store: SQLiteStore) -> None:
     # with brand-new picks. Empty-pool early returns use `initial_stale`.
     stale = _is_stale(state, pick_count=pick_count, fingerprint=fingerprint)
     if stale:
-        st.warning(_STALE_MESSAGE)
+        with controls_slot:
+            st.warning(_STALE_MESSAGE)
 
     parsed = state.get("report") if isinstance(state, Mapping) else None
     # A stale result was generated for its own pick count, so keep showing all
@@ -504,47 +513,6 @@ def render_advisor_tab(store: SQLiteStore) -> None:
         str(row.get("symbol") or "").strip().upper(): row for row in matching
     }
 
-    table_col, rail_col = st.columns([3, 2], vertical_alignment="top")
-    with table_col:
-        checked: list[bool] = []
-        if picks:
-            if positions:
-                st.caption(
-                    f"⚠️ marks correlation at or above "
-                    f"{HIGH_CORRELATION_THRESHOLD:.2f} with the portfolio."
-                )
-            disabled = [column for column in _ADVISOR_COLUMNS if column != "Select"]
-            if stale:
-                disabled.append("Select")
-            edited = st.data_editor(
-                pd.DataFrame(
-                    _advisor_table_rows(
-                        store, picks, row_by_symbol, summary, positions
-                    ),
-                    columns=list(_ADVISOR_COLUMNS),
-                ),
-                column_config={
-                    "Select": st.column_config.CheckboxColumn("Select", default=True)
-                },
-                disabled=disabled,
-                hide_index=True,
-                width="stretch",
-                key=_ADVISOR_TABLE_KEY,
-            )
-            checked = [bool(value) for value in edited["Select"]]
-
-    # One result drives the rail, the handoff and the drawer's cap warning, so
-    # the drawer shows the same flag as the rail after checkbox edits.
-    what_if = build_what_if(holdings, picks, checked)
-    with rail_col:
-        _render_what_if_rail(
-            store,
-            what_if,
-            row_by_symbol,
-            stale=stale,
-            any_checked=any(checked),
-        )
-
     def _debug_prompt() -> str:
         """Build the external-chatbot prompt fresh for this universe/count."""
         return _build_advisor_prompt(
@@ -563,15 +531,61 @@ def render_advisor_tab(store: SQLiteStore) -> None:
             fingerprint=fingerprint,
         )
 
-    report_view.render_advisor_report(
-        scope_key=_ADVISOR_SCOPE_KEY,
-        heading=_ADVISOR_HEADING,
-        generate_clicked=clicked,
-        generate_error=error,
-        cap_warning=what_if.cap_applied,
-        prompt_factory=_debug_prompt,
-        paste_handler=_use_pasted_reply,
-    )
+    # Cap application depends on the suggested weights, not on checkboxes, so
+    # the report at the top can show the same flag as the rail below it.
+    cap_warning = build_what_if(holdings, picks, [True] * len(picks)).cap_applied
+    with report_slot:
+        report_view.render_advisor_report(
+            scope_key=_ADVISOR_SCOPE_KEY,
+            heading=_ADVISOR_HEADING,
+            generate_clicked=clicked,
+            generate_error=error,
+            cap_warning=cap_warning,
+            prompt_factory=_debug_prompt,
+            paste_handler=_use_pasted_reply,
+        )
+
+    with table_slot:
+        table_col, rail_col = st.columns([3, 2], vertical_alignment="top")
+        with table_col:
+            checked: list[bool] = []
+            if picks:
+                if positions:
+                    st.caption(
+                        f"⚠️ marks correlation at or above "
+                        f"{HIGH_CORRELATION_THRESHOLD:.2f} with the portfolio."
+                    )
+                disabled = [column for column in _ADVISOR_COLUMNS if column != "Select"]
+                if stale:
+                    disabled.append("Select")
+                edited = st.data_editor(
+                    pd.DataFrame(
+                        _advisor_table_rows(
+                            store, picks, row_by_symbol, summary, positions
+                        ),
+                        columns=list(_ADVISOR_COLUMNS),
+                    ),
+                    column_config={
+                        "Select": st.column_config.CheckboxColumn(
+                            "Select", default=True
+                        )
+                    },
+                    disabled=disabled,
+                    hide_index=True,
+                    width="stretch",
+                    key=_ADVISOR_TABLE_KEY,
+                )
+                checked = [bool(value) for value in edited["Select"]]
+
+        what_if = build_what_if(holdings, picks, checked)
+        with rail_col:
+            _render_what_if_rail(
+                store,
+                what_if,
+                row_by_symbol,
+                stale=stale,
+                any_checked=any(checked),
+            )
 
 
 def _current_pick_count() -> int:
