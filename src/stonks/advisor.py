@@ -391,7 +391,7 @@ def _render_what_if_rail(
 
 
 def render_advisor_tab(store: SQLiteStore) -> None:
-    """Render the Advisor tab: AI report, picks table, then the controls.
+    """Render the Advisor tab: pick count, AI report, table, then Generate.
 
     Candidates are the current screener results (active filters + search,
     whole universe) minus already-held symbols. Freshness compares the stored
@@ -451,11 +451,12 @@ def render_advisor_tab(store: SQLiteStore) -> None:
     # Reserve slots in display order; they are filled below so a Generate click
     # can refresh state before the report and table render. Containers keep
     # their creation order in Streamlit regardless of fill order.
+    count_slot = st.container()
     report_slot = st.container()
     table_slot = st.container()
     controls_slot = st.container()
 
-    with controls_slot:
+    with count_slot:
         pick_count = int(
             st.number_input(
                 "How many picks?",
@@ -465,6 +466,7 @@ def render_advisor_tab(store: SQLiteStore) -> None:
                 value=_DEFAULT_PICK_COUNT,
             )
         )
+    with controls_slot:
         clicked = st.button("✨ Generate recommendations", key=_ADVISOR_GENERATE_KEY)
 
     error: str | None = None

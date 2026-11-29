@@ -104,14 +104,20 @@ def test_advisor_report_is_rendered_before_generate_controls(tmp_path, monkeypat
     )
     at.run()
     labels = _advisor_labels(at)
-    report_index = labels.index("🧠 AI report")
-    control_indexes = [
-        index
-        for index, label in enumerate(labels)
-        if label in ("How many picks?", "✨ Generate recommendations")
-    ]
-    assert report_index == 0
-    assert report_index < min(control_indexes)
+    assert labels.index("🧠 AI report") < labels.index("✨ Generate recommendations")
+
+
+def test_pick_count_is_rendered_before_ai_report(tmp_path, monkeypatch):
+    store = SQLiteStore(db_path=tmp_path / "adv.db")
+    store.replace_stocks([_stock("HLD", 100.0), _stock("AAA", 50.0)])
+    store.add_position("HLD", 1, 100.0)
+    at = _app_with_db(tmp_path / "adv.db", monkeypatch)
+    at.session_state["advisor-llm-report"] = _stored_state(
+        [AdvisorPick("AAA", 20.0, "Growth")]
+    )
+    at.run()
+    labels = _advisor_labels(at)
+    assert labels.index("How many picks?") < labels.index("🧠 AI report")
 
 
 def test_advisor_tab_comes_after_backtest(tmp_path, monkeypatch):
