@@ -173,16 +173,60 @@ def test_load_pages_reads_both_gurufocus_pages_through_the_reader(monkeypatch) -
         (
             (
                 "https://r.jina.ai/https://www.gurufocus.com/term/"
-                "intrinsic-value-dcf-earnings-based/NVDA"
+                "intrinsic-value-dcf-earnings-based/NVDA?ref=stonks"
             ),
             30.0,
         ),
         (
             (
                 "https://r.jina.ai/https://www.gurufocus.com/term/"
-                "peter-lynch-fair-value/NVDA"
+                "peter-lynch-fair-value/NVDA?ref=stonks"
             ),
             30.0,
         ),
     ]
     assert pages == {"NVDA": (DCF_HTML, LYNCH_HTML)}
+
+
+def test_load_pages_retries_a_rendered_challenge_page(monkeypatch) -> None:
+    calls: list[str] = []
+    challenge = "Title: Just a moment...\nEnable JavaScript and cookies to continue"
+
+    class Response:
+        status_code = 200
+
+        def __init__(self, text: str) -> None:
+            self.text = text
+
+        def raise_for_status(self) -> None:
+            return None
+
+    def fake_get(url: str, *, timeout: float) -> Response:
+        calls.append(url)
+        if "retry=1" not in url:
+            return Response(challenge)
+        return Response(DCF_HTML if "intrinsic-value" in url else LYNCH_HTML)
+
+    monkeypatch.setattr(gurufocus.httpx, "get", fake_get)
+
+    pages = gurufocus.load_pages(["NVDA"])
+
+    assert pages == {"NVDA": (DCF_HTML, LYNCH_HTML)}
+    assert calls == [
+        (
+            "https://r.jina.ai/https://www.gurufocus.com/term/"
+            "intrinsic-value-dcf-earnings-based/NVDA?ref=stonks"
+        ),
+        (
+            "https://r.jina.ai/https://www.gurufocus.com/term/"
+            "intrinsic-value-dcf-earnings-based/NVDA?ref=stonks&retry=1"
+        ),
+        (
+            "https://r.jina.ai/https://www.gurufocus.com/term/"
+            "peter-lynch-fair-value/NVDA?ref=stonks"
+        ),
+        (
+            "https://r.jina.ai/https://www.gurufocus.com/term/"
+            "peter-lynch-fair-value/NVDA?ref=stonks&retry=1"
+        ),
+    ]

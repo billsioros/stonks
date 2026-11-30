@@ -24,6 +24,9 @@ LYNCH_URL = "https://www.gurufocus.com/term/peter-lynch-fair-value/{symbol}"
 # GuruFocus serves a Cloudflare challenge to datacenter browsers. The public
 # reader proxy returns the rendered term pages, which are plain public pages.
 READER_PREFIX = "https://r.jina.ai/"
+# A fixed query keeps the reader from serving a cached Cloudflare challenge.
+READER_QUERY = "?ref=stonks"
+READER_RETRY_QUERY = "&retry=1"
 REQUEST_TIMEOUT_SECONDS = 30.0
 RATE_LIMIT_BACKOFF_SECONDS = (1.0, 2.0, 4.0, 8.0)
 
@@ -108,14 +111,24 @@ def _rendered_page(url: str) -> str:
     return ""
 
 
+def _is_rendered_challenge(text: str) -> bool:
+    return any(
+        marker in text.lower()
+        for marker in ("just a moment", "performing security verification")
+    )
+
+
 def load_pages(symbols: Sequence[str]) -> dict[str, tuple[str, str]]:
     """Read both term pages for every symbol through the rendered-page proxy."""
     pages: dict[str, tuple[str, str]] = {}
     for symbol in symbols:
         rendered: list[str] = []
         for template in (DCF_URL, LYNCH_URL):
-            url = READER_PREFIX + template.format(symbol=symbol)
-            rendered.append(_rendered_page(url))
+            url = READER_PREFIX + template.format(symbol=symbol) + READER_QUERY
+            page = _rendered_page(url)
+            if _is_rendered_challenge(page):
+                page = _rendered_page(url + READER_RETRY_QUERY)
+            rendered.append(page)
         pages[symbol] = (rendered[0], rendered[1])
     return pages
 
