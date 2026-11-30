@@ -112,6 +112,27 @@ def test_advisor_prompt_states_weight_units_and_bans_empty_citations():
     assert "empty or partial citation" in prompt
 
 
+def test_advisor_prompt_requires_exact_field_labels_and_per_figure_citations():
+    prompt = advisor_report_prompt(
+        [{"symbol": "AAA", "price": 10}],
+        5,
+        [{"symbol": "HLD", "weight_pct": 60.0}],
+        None,
+    )
+
+    assert "exact displayed field label" in prompt
+    assert "never rename" in prompt
+    assert "immediately after each figure" in prompt
+
+
+def test_advisor_system_instruction_requires_exact_field_labels():
+    from stonks.report import ADVISOR_SYSTEM_INSTRUCTION
+
+    assert "exact displayed field label" in ADVISOR_SYSTEM_INSTRUCTION
+    assert "never rename" in ADVISOR_SYSTEM_INSTRUCTION
+    assert "immediately after each figure" in ADVISOR_SYSTEM_INSTRUCTION
+
+
 def test_advisor_system_instruction_states_weight_units():
     from stonks.report import ADVISOR_SYSTEM_INSTRUCTION
 

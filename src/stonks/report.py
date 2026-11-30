@@ -226,8 +226,11 @@ ADVISOR_SECTIONS: str = (
     "\n"
     "Citations: inline every figure or claim with the source row and field it "
     "came from, e.g. `[Source: AAA, pe_ratio]` or `[Source: HLD, weight_pct]`. "
-    "Use only fields shown in the tables and never emit an empty or partial "
-    "citation. A heading is not a source.\n"
+    "Use the exact displayed field label for every figure and citation; never "
+    "rename, abbreviate, or reinterpret a field. Place one citation "
+    "immediately after each figure; a citation must not cover a list of "
+    "figures. Use only fields shown in the tables and never emit an empty or "
+    "partial citation. A heading is not a source.\n"
 )
 
 ADVISOR_SYSTEM_INSTRUCTION: str = (
@@ -238,7 +241,10 @@ ADVISOR_SYSTEM_INSTRUCTION: str = (
     "Choose symbols only from the supplied candidate rows. Use only the "
     "figures provided -- do not invent data, do not make price predictions, "
     "and do not supply portfolio statistics. Cite every figure inline with "
-    "its source row and field. "
+    "its source row and field. Use the exact displayed field label for every "
+    "figure and citation; never rename, abbreviate, or reinterpret a field. "
+    "Place one citation immediately after each figure; a citation must not "
+    "cover a list of figures. "
     f"{GAP_DISCLAIMER} "
     "This is research support, not financial advice."
 )
