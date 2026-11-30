@@ -355,11 +355,14 @@ def test_compatibility_names_a_diverged_platform() -> None:
     assert "field renamed" in badge.detail
 
 
-def test_compatibility_ignores_unverifiable_checks() -> None:
+def test_compatibility_flags_unverifiable_checks() -> None:
     report = _report(
         [{"platform": "GuruFocus", "ok": None, "detail": "blocked"}], time.time()
     )
-    assert sanity.compatibility(report).level == "unknown"
+    badge = sanity.compatibility(report)
+    assert badge.level == "fail"
+    assert "GuruFocus" in badge.label
+    assert "blocked" in badge.detail
 
 
 def test_compatibility_is_unknown_for_a_stale_or_missing_report() -> None:

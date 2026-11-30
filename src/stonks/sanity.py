@@ -552,7 +552,12 @@ def compatibility(report: dict[str, Any] | None, *, now: float | None = None) ->
         + _next_check_text(report.get("next_check_at"), now=moment)
     )
 
-    failures = [result for result in results if result.get("ok") is False]
+    if not results:
+        return Badge("unknown", "Checks incomplete", checked_text)
+
+    # An unverifiable check (``ok=None``) is a failure: it means the reference
+    # could not be checked, not that the app agreed with it.
+    failures = [result for result in results if result.get("ok") is not True]
     if failures:
         names = ", ".join(sorted({str(r.get("platform") or "?") for r in failures}))
         details = "; ".join(
@@ -561,14 +566,4 @@ def compatibility(report: dict[str, Any] | None, *, now: float | None = None) ->
         )
         return Badge("fail", f"Diverged: {names}", f"{checked_text} {details}")
 
-    if results and all(result.get("ok") is True for result in results):
-        return Badge("ok", "Platforms in sync", checked_text)
-
-    unknown = [
-        str(r.get("platform") or "?") for r in results if r.get("ok") is not True
-    ]
-    return Badge(
-        "unknown",
-        "Checks incomplete",
-        f"{checked_text} Unverifiable: {', '.join(sorted(set(unknown)))}.",
-    )
+    return Badge("ok", "Platforms in sync", checked_text)
