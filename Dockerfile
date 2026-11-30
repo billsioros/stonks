@@ -22,7 +22,12 @@ RUN uv sync --frozen --no-dev
 
 # GuruFocus term pages render their estimates in the browser.
 ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
-RUN uv run playwright install --with-deps chromium
+# Playwright's node launcher needs libatomic before `install --with-deps` can run.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends libatomic1 \
+    && rm -rf /var/lib/apt/lists/*
+# Call the venv binary directly so `uv run` does not re-add the dev dependency group.
+RUN .venv/bin/playwright install --with-deps chromium
 
 # Create data directory
 RUN mkdir -p data/cache
