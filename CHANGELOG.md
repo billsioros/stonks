@@ -2,6 +2,88 @@
 
 <!-- version list -->
 
+## v2.12.0 (2026-11-30)
+
+### Bug Fixes
+
+- Address advisor tab final review findings
+  ([`6481060`](https://github.com/billsioros/stonks/commit/64810602db65050748fb71028ed74d90a1274958))
+
+- Always show no-priced advisor rail and use real what-if cap flag
+  ([`5a8b680`](https://github.com/billsioros/stonks/commit/5a8b680d05420c4e037f5d94824277d5b9636a8c))
+
+- Bypass cached GuruFocus challenge pages
+  ([`27a426d`](https://github.com/billsioros/stonks/commit/27a426d201c778784301b36209f1a76e39812f97))
+
+- Explain 13F whale flags in advisor prompt
+  ([`10dfcb7`](https://github.com/billsioros/stonks/commit/10dfcb7392fc92c3b24283dfbed96f99bf8ab61c))
+
+- Harden advisor flow and update AI glyph
+  ([`05a7353`](https://github.com/billsioros/stonks/commit/05a73533be532101a94504b6ec789a97dbce4501))
+
+- Install Chromium deps before Playwright launcher
+  ([`36f7e0b`](https://github.com/billsioros/stonks/commit/36f7e0bfd001890a2bcfbd79eeda129936b707cd))
+
+- Keep advisor replies within provider limits
+  ([`aea4dd3`](https://github.com/billsioros/stonks/commit/aea4dd3bd2651df626c9eb51baf002dc9baed6cf))
+
+- Keep published GuruFocus values across throttled syncs
+  ([`edb84b3`](https://github.com/billsioros/stonks/commit/edb84b360b92e35022db77f8414656fe78cac046))
+
+- Move pick count above AI report
+  ([`d0ec920`](https://github.com/billsioros/stonks/commit/d0ec9208f64db205f2ec1489137d46f07f9ba7b8))
+
+- Read full GuruFocus values and retry reader rate limits
+  ([`44c297e`](https://github.com/billsioros/stonks/commit/44c297e1778e27916044da685b470b91eb0a11b8))
+
+- Read GuruFocus through rendered-page proxy
+  ([`70fcc3d`](https://github.com/billsioros/stonks/commit/70fcc3d042bc99d07683a9da87dcab3c4d6711cc))
+
+- Report shortfall as missing picks in advisor drawer
+  ([`7383a8c`](https://github.com/billsioros/stonks/commit/7383a8c12eb1c5039cbaaa68188a549846c7a92e))
+
+- Require exact advisor field labels and per-figure citations
+  ([`7959851`](https://github.com/billsioros/stonks/commit/7959851c18c7638312ebb4fd0e616b0522f863f2))
+
+- State advisor weight units as portfolio percentages
+  ([`f982107`](https://github.com/billsioros/stonks/commit/f98210782f394d4d83b32e299ceb7602dc7bb136))
+
+- Treat unverifiable checks as failures
+  ([`e474bd3`](https://github.com/billsioros/stonks/commit/e474bd3244de50c82858ed7436b342b2029f164b))
+
+- Verify GuruFocus fair values against published references
+  ([`56894bc`](https://github.com/billsioros/stonks/commit/56894bc1255faacab473686819d8bd9270ba926a))
+
+### Features
+
+- Add advisor candidate filtering and what-if math
+  ([`aa55cc8`](https://github.com/billsioros/stonks/commit/aa55cc83108f2c77d1804c6d2c4e58eb92b46228))
+
+- Add advisor report request and drawer renderer
+  ([`beb95ad`](https://github.com/billsioros/stonks/commit/beb95ad32f9656859ea1155c9e28bbe99047f264))
+
+- Add advisor table, what-if rail, and backtest handoff
+  ([`2192001`](https://github.com/billsioros/stonks/commit/219200153381efc34ebf19234fe9cd3a3c8fbc5b))
+
+- Build advisor prompt from screener and portfolio context
+  ([`da37e8f`](https://github.com/billsioros/stonks/commit/da37e8f1151e6c370c2f289937322f539a9625f4))
+
+- Expose backtest settings handoff helper
+  ([`7262f8c`](https://github.com/billsioros/stonks/commit/7262f8c12be654b381454364247e86ad7287060c))
+
+- Parse structured advisor recommendations
+  ([`e5e8080`](https://github.com/billsioros/stonks/commit/e5e8080be2792d0b6b9170f62b9ec93caa365222))
+
+- Refresh fair values from GuruFocus
+  ([`77e29fa`](https://github.com/billsioros/stonks/commit/77e29fac5c31efa4e6b5862ca3d1b7a459b4f4b1))
+
+- Show AI report above advisor controls
+  ([`03fcb8a`](https://github.com/billsioros/stonks/commit/03fcb8ace1d93dd48b70ae9c5fbfb1ba749549fb))
+
+- Wire advisor tab controls and generation
+  ([`24d235d`](https://github.com/billsioros/stonks/commit/24d235dd59a8ba9055a6c814ec23e5066ce55214))
+
+
 ## v2.11.0 (2026-11-27)
 
 ### Bug Fixes
