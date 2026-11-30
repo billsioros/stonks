@@ -33,8 +33,10 @@ UNIVERSE_PAGE_SIZE = 100_000
 
 __all__ = [
     "SYMBOL_MAX_TOKENS",
+    "render_advisor_report",
     "render_llm_report",
     "render_symbol_report",
+    "request_advisor_report",
     "symbol_report_prompt_for",
     "symbol_report_prompt_parts",
 ]
@@ -49,6 +51,7 @@ def _cached_report(
     model: str,
     system_instruction: str,
     max_tokens: int,
+    reasoning: dict[str, Any] | None = None,
 ) -> str:
     """Cache the reply per prompt, key, model, instruction and token budget."""
     return report.request_report(
@@ -57,7 +60,97 @@ def _cached_report(
         model=model,
         system_instruction=system_instruction,
         max_tokens=max_tokens,
+        reasoning=reasoning,
     )
+
+
+def request_advisor_report(prompt: str, api_key: str, model: str) -> str:
+    """Request one advisor reply using the dedicated advisor instruction and budget.
+
+    Advisor replies are not cached: an empty or truncated reply must be
+    recoverable by pressing Generate again with the same prompt.
+    """
+    return report.request_report(
+        prompt,
+        api_key=api_key,
+        model=model,
+        system_instruction=report.ADVISOR_SYSTEM_INSTRUCTION,
+        max_tokens=report.ADVISOR_MAX_TOKENS,
+        reasoning={"enabled": False},
+    )
+
+
+def render_advisor_report(
+    *,
+    scope_key: str,
+    heading: str,
+    generate_clicked: bool,
+    generate_error: str | None,
+    cap_warning: bool = False,
+    prompt_factory: Callable[[], str] | None = None,
+    paste_handler: Callable[[str], str | None] | None = None,
+) -> None:
+    """Drawer for the advisor result stored under `scope_key`.
+
+    The accepted `generate_clicked` flag is unused: generation belongs to the
+    caller, so this drawer never renders a second Generate button. It shows the
+    stored report (or the raw reply when parsing failed), the Debug prompt, and
+    the relevant warnings. When a `paste_handler` is supplied it also accepts a
+    reply produced outside the app; the handler owns parsing and state updates.
+    """
+    _ = generate_clicked  # display-only: the caller owns generation
+    model = os.environ.get("OPENROUTER_MODEL") or report.REPORT_MODEL
+    state = st.session_state.get(scope_key)
+    state_prompt = state.get("prompt", "") if isinstance(state, dict) else ""
+    shown_prompt = str(state_prompt or "")
+    with st.expander(heading, expanded=bool(state), key=f"{scope_key}-report"):
+        st.caption(f"Model: {model}")
+        if generate_error:
+            st.error(generate_error)
+        if isinstance(state, dict):
+            parsed = state.get("report")
+            if parsed is not None:
+                st.markdown(parsed.summary)
+            else:
+                raw = state.get("raw") or ""
+                st.code(raw, language="text")
+            shortfall = state.get("shortfall")
+            if shortfall:
+                st.warning(
+                    f"{shortfall} requested picks were unavailable; "
+                    "the report shows what the model supplied."
+                )
+        if cap_warning:
+            st.warning(report.ADVISOR_CAP_WARNING)
+        if st.toggle("Debug: prompt sent to OpenRouter", key=f"{scope_key}-debug"):
+            if not shown_prompt and prompt_factory is not None:
+                try:
+                    shown_prompt = prompt_factory()
+                except Exception as exc:  # noqa: BLE001 - keep the tab usable on fetch failure
+                    st.error(f"Could not build the prompt: {exc}")
+                    shown_prompt = "Prompt unavailable — see the error above."
+            with st.container(height=180, border=True):
+                st.code(shown_prompt, language="text")
+        if paste_handler is not None:
+            st.caption(
+                "Use the prompt above in an external chatbot, then paste its "
+                "JSON reply below."
+            )
+            pasted = st.text_area(
+                "Paste advisor response",
+                key=f"{scope_key}-paste",
+                height=160,
+            )
+            if st.button("Use pasted response", key=f"{scope_key}-paste-button"):
+                try:
+                    paste_error = paste_handler(pasted)
+                except Exception as exc:  # noqa: BLE001 - keep the drawer usable
+                    st.error(f"Could not apply pasted advisor response: {exc}")
+                else:
+                    if paste_error:
+                        st.error(paste_error)
+                    else:
+                        st.rerun()
 
 
 def render_llm_report(
@@ -247,7 +340,7 @@ def render_symbol_report(store: SQLiteStore, symbol: str) -> None:
 
     render_llm_report(
         scope_key=f"symbol-{symbol}-llm-report",
-        heading="🤖 AI report",
+        heading="🧠 AI report",
         prompt_factory=lambda: symbol_report_prompt_for(
             store, symbol, on_dossier=capture
         ),

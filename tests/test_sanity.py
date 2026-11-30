@@ -10,7 +10,7 @@ from stonks import sanity
 from stonks.sanity import CheckResult
 from stonks.stockanalysis import INITIAL_URL
 from stonks.store import SQLiteStore
-from stonks.valuation import lynch_fair_value, upside_pct
+from stonks.valuation import upside_pct
 
 
 def _month_series(
@@ -163,22 +163,19 @@ def test_hedgefollow_network_failure_is_unverifiable_not_a_divergence(
     assert "unreachable" in result.detail
 
 
-def test_gurufocus_lynch_check_recomputes_lynch_values(tmp_path) -> None:
+def test_gurufocus_lynch_check_compares_the_published_reference(tmp_path) -> None:
     store = SQLiteStore(db_path=tmp_path / "test.db")
     rows = []
     for index in range(3):
-        eps = 2.0 + index
-        growth = 15.0
-        fair = lynch_fair_value(eps, growth)
+        fair = 30.0 + index
         rows.append(
             {
                 "symbol": f"GF{index}",
                 "market_cap": 1000.0 - index,
                 "price": 20.0,
-                "eps_ttm": eps,
-                "eps_growth_5y_pct": growth,
                 "lynch_fair_value": fair,
                 "lynch_upside_pct": upside_pct(fair, 20.0),
+                "guru_lynch_fair_value": fair,
             }
         )
     store.replace_stocks(rows)
@@ -189,6 +186,24 @@ def test_gurufocus_lynch_check_recomputes_lynch_values(tmp_path) -> None:
     result = sanity.check_gurufocus_lynch(store)
     assert result.ok is False
     assert "GF1" in result.detail
+
+
+def test_gurufocus_check_without_published_reference_is_unverifiable(tmp_path) -> None:
+    store = SQLiteStore(db_path=tmp_path / "test.db")
+    store.replace_stocks(
+        [
+            {
+                "symbol": "AAA",
+                "market_cap": 1000.0,
+                "dcf_fair_value": 238.78,
+            }
+        ]
+    )
+
+    result = sanity.check_gurufocus_dcf(store)
+
+    assert result.ok is None
+    assert "GuruFocus DCF reference" in result.detail
 
 
 def test_parse_portfolio_visualizer_reads_the_summary() -> None:
@@ -355,11 +370,14 @@ def test_compatibility_names_a_diverged_platform() -> None:
     assert "field renamed" in badge.detail
 
 
-def test_compatibility_ignores_unverifiable_checks() -> None:
+def test_compatibility_flags_unverifiable_checks() -> None:
     report = _report(
         [{"platform": "GuruFocus", "ok": None, "detail": "blocked"}], time.time()
     )
-    assert sanity.compatibility(report).level == "unknown"
+    badge = sanity.compatibility(report)
+    assert badge.level == "fail"
+    assert "GuruFocus" in badge.label
+    assert "blocked" in badge.detail
 
 
 def test_compatibility_is_unknown_for_a_stale_or_missing_report() -> None:

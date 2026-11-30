@@ -198,6 +198,15 @@ def test_request_report_sends_only_the_prompt_and_system_instruction() -> None:
     assert call["stream"] is False
 
 
+def test_request_report_forwards_reasoning_control() -> None:
+    client = _Client(_Result([_Choice("ok")]))
+    reply = report.request_report(
+        "Data:", api_key="k", client=client, reasoning={"enabled": False}
+    )
+    assert reply == "ok"
+    assert client.chat.calls[0]["reasoning"] == {"enabled": False}
+
+
 @pytest.mark.parametrize("choices", [[], [_Choice(None)]])
 def test_request_report_returns_empty_when_the_model_has_no_text(
     choices: list[_Choice],

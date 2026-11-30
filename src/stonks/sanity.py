@@ -9,14 +9,15 @@ quietly showing wrong numbers.
 
 The checks are deliberately tolerant of market movement and intolerant of
 structural change — they compare symbol sets, units and model outputs with
-tight bounds, not exact prices. GuruFocus blocks automated reads (HTTP 403), so
-its check validates the stored fair values against a fresh recomputation of the
-same formulas rather than a live page.
+tight bounds, not exact prices. GuruFocus fair values are refreshed from its
+published term pages by the worker and copied into hidden reference columns, so
+the checks compare the displayed estimates with those published values.
 """
 
 from __future__ import annotations
 
 import json
+import math
 import re
 import tempfile
 import time
@@ -33,7 +34,7 @@ from stonks.hedgefollow import HedgeFollowUnavailable, fetch_largest_buys
 from stonks.presets import default_screen
 from stonks.stockanalysis import fetch_rows
 from stonks.store import SQLiteStore
-from stonks.valuation import dcf_fair_value, lynch_fair_value, upside_pct
+from stonks.valuation import upside_pct
 
 # StockAnalysis's screener with the app's default filters returned 36 symbols
 # when the screen was last verified against the site by hand.
@@ -273,22 +274,21 @@ def check_hedgefollow(
     return CheckResult(platform, "Largest HF Buys", ok, detail)
 
 
-def _check_gurufocus_model(
+def _check_gurufocus_reference(
     store: SQLiteStore,
     *,
     check: str,
     model: str,
-    inputs: tuple[str, ...],
-    fair_value_column: str,
+    displayed_column: str,
+    reference_column: str,
     upside_column: str,
-    compute: Callable[..., float | None],
     sample_size: int,
 ) -> CheckResult:
-    """Recompute one stored GuruFocus fair-value column from its stored inputs.
+    """Compare a displayed fair value with the published GuruFocus copy.
 
-    gurufocus.com answers automated requests with 403, so these checks prove the
-    stored fair values still follow the published formulas from the same inputs
-    — the part that drifts when the model or its units change.
+    The worker stores each fetched estimate twice: in the displayed column and
+    in a hidden reference column. Comparing the two catches unit, copy and
+    persistence regressions without depending on a live scrape at check time.
     """
     platform = "GuruFocus"
     rows, _, _ = store.get_stocks(
@@ -297,42 +297,39 @@ def _check_gurufocus_model(
     checked = 0
     broken: list[str] = []
     for row in rows:
-        values = tuple(row.get(name) for name in inputs)
-        if not all(
-            isinstance(value, (int, float)) and not isinstance(value, bool)
-            for value in values
-        ):
+        reference = row.get(reference_column)
+        if not isinstance(reference, (int, float)) or isinstance(reference, bool):
             continue
         checked += 1
-        expected = compute(*values)
-        stored = row.get(fair_value_column)
-        if expected is None and stored is None:
+        displayed = row.get(displayed_column)
+        symbol = str(row.get("symbol"))
+        if not isinstance(displayed, (int, float)) or isinstance(displayed, bool):
+            broken.append(symbol)
             continue
-        if expected is None or stored is None or stored == 0:
-            broken.append(str(row.get("symbol")))
+        if not math.isfinite(reference) or not math.isfinite(displayed):
+            broken.append(symbol)
             continue
-        if abs(stored - expected) > abs(expected) * MODEL_RELATIVE_TOLERANCE:
-            broken.append(str(row.get("symbol")))
+        tolerance = abs(reference) * MODEL_RELATIVE_TOLERANCE
+        if abs(displayed - reference) > tolerance:
+            broken.append(symbol)
             continue
-        price = row.get("price")
         stored_upside = row.get(upside_column)
-        expected_upside = upside_pct(expected, price)
+        expected_upside = upside_pct(reference, row.get("price"))
         if (
             stored_upside is not None
             and expected_upside is not None
             and abs(stored_upside - expected_upside) > 0.01
         ):
-            broken.append(str(row.get("symbol")))
-            continue
+            broken.append(symbol)
 
     if not checked:
         return CheckResult(
             platform,
             check,
             None,
-            "no stored rows with earnings and growth data to check",
+            f"no stored rows with GuruFocus {model} reference values to check",
         )
-    detail = f"{checked - len(broken)} rows match the {model} formula"
+    detail = f"{checked - len(broken)} rows match GuruFocus {model} fair values"
     if broken:
         detail = (
             f"{len(broken)} of {checked} rows diverge (e.g. {', '.join(broken[:3])})"
@@ -341,31 +338,27 @@ def _check_gurufocus_model(
 
 
 def check_gurufocus_dcf(store: SQLiteStore, sample_size: int = 50) -> CheckResult:
-    """Verify the stored DCF fair values against their stored model inputs."""
-    return _check_gurufocus_model(
+    """Verify displayed DCF fair values against the GuruFocus published values."""
+    return _check_gurufocus_reference(
         store,
         check="DCF model",
         model="DCF",
-        inputs=("eps_ttm", "eps_growth_10y_pct", "dcf_discount_rate_pct"),
-        fair_value_column="dcf_fair_value",
+        displayed_column="dcf_fair_value",
+        reference_column="guru_dcf_fair_value",
         upside_column="dcf_upside_pct",
-        compute=lambda eps, growth, rate_pct: dcf_fair_value(
-            eps, growth, rate_pct / 100
-        ),
         sample_size=sample_size,
     )
 
 
 def check_gurufocus_lynch(store: SQLiteStore, sample_size: int = 50) -> CheckResult:
-    """Verify the stored Peter Lynch fair values against their stored inputs."""
-    return _check_gurufocus_model(
+    """Verify displayed Lynch fair values against the GuruFocus published values."""
+    return _check_gurufocus_reference(
         store,
         check="Peter Lynch model",
         model="Peter Lynch",
-        inputs=("eps_ttm", "eps_growth_5y_pct"),
-        fair_value_column="lynch_fair_value",
+        displayed_column="lynch_fair_value",
+        reference_column="guru_lynch_fair_value",
         upside_column="lynch_upside_pct",
-        compute=lynch_fair_value,
         sample_size=sample_size,
     )
 
@@ -552,7 +545,12 @@ def compatibility(report: dict[str, Any] | None, *, now: float | None = None) ->
         + _next_check_text(report.get("next_check_at"), now=moment)
     )
 
-    failures = [result for result in results if result.get("ok") is False]
+    if not results:
+        return Badge("unknown", "Checks incomplete", checked_text)
+
+    # An unverifiable check (``ok=None``) is a failure: it means the reference
+    # could not be checked, not that the app agreed with it.
+    failures = [result for result in results if result.get("ok") is not True]
     if failures:
         names = ", ".join(sorted({str(r.get("platform") or "?") for r in failures}))
         details = "; ".join(
@@ -561,14 +559,4 @@ def compatibility(report: dict[str, Any] | None, *, now: float | None = None) ->
         )
         return Badge("fail", f"Diverged: {names}", f"{checked_text} {details}")
 
-    if results and all(result.get("ok") is True for result in results):
-        return Badge("ok", "Platforms in sync", checked_text)
-
-    unknown = [
-        str(r.get("platform") or "?") for r in results if r.get("ok") is not True
-    ]
-    return Badge(
-        "unknown",
-        "Checks incomplete",
-        f"{checked_text} Unverifiable: {', '.join(sorted(set(unknown)))}.",
-    )
+    return Badge("ok", "Platforms in sync", checked_text)

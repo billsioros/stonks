@@ -20,6 +20,10 @@ VALUATION_COLUMNS = (
 # DCF model from the same data the screener used.
 DCF_INPUT_COLUMNS = ("eps_growth_10y_pct", "dcf_discount_rate_pct")
 
+# Hidden copies of the published GuruFocus estimates. Displayed fair values are
+# copied from these, so the sanity check can catch a unit or copy regression.
+GURU_REFERENCE_COLUMNS = ("guru_dcf_fair_value", "guru_lynch_fair_value")
+
 # 1 when the symbol is in HedgeFollow's largest hedge fund buys, 0 when not, NULL
 # when the list could not be read during that sync.
 FLAG_COLUMNS = ("hedge_fund_buys",)
@@ -109,6 +113,7 @@ STOCK_FIELDS = [
     "valuation_upside_capped_pct",
     *VALUATION_COLUMNS,
     *DCF_INPUT_COLUMNS,
+    *GURU_REFERENCE_COLUMNS,
     *FLAG_COLUMNS,
 ]
 
@@ -317,6 +322,8 @@ class SQLiteStore:
                     dcf_upside_pct REAL,
                     lynch_fair_value REAL,
                     lynch_upside_pct REAL,
+                    guru_dcf_fair_value REAL,
+                    guru_lynch_fair_value REAL,
                     hedge_fund_buys INTEGER,
                     cyclical_peak_risk INTEGER,
                     valuation_triangulation TEXT,
@@ -328,7 +335,11 @@ class SQLiteStore:
             stock_columns = {
                 row[1] for row in conn.execute("PRAGMA table_info(stocks)")
             }
-            for column in (*VALUATION_COLUMNS, *DCF_INPUT_COLUMNS):
+            for column in (
+                *VALUATION_COLUMNS,
+                *DCF_INPUT_COLUMNS,
+                *GURU_REFERENCE_COLUMNS,
+            ):
                 if column not in stock_columns:
                     conn.execute(
                         f"ALTER TABLE stocks ADD COLUMN {column} REAL"  # nosec B608
@@ -1084,6 +1095,7 @@ class SQLiteStore:
             "valuation_triangulation",
             "valuation_upside_capped_pct",
             *VALUATION_COLUMNS,
+            *GURU_REFERENCE_COLUMNS,
             *FLAG_COLUMNS,
         ]
         select_sql = f"SELECT {', '.join(base_columns)} FROM stocks WHERE {where_sql}"  # nosec B608

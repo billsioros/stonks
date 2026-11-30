@@ -67,7 +67,7 @@ def test_symbol_detail_has_an_opt_in_ai_report() -> None:
     try:
         at = _open_detail()
         assert not at.exception
-        assert [e for e in at.expander if "AI report" in str(e.label)]
+        assert any("🧠 AI report" in str(e.label) for e in at.expander)
         assert any(button.label == "Generate report" for button in at.button)
         assert not [md for md in at.markdown if "## TL;DR" in str(md.value)]
     finally:

@@ -15,7 +15,6 @@ from stonks import (
     hedgefollow,
     report,
     sanity,
-    stockanalysis,
     worker,
 )
 from stonks.store import SQLiteStore
@@ -43,6 +42,7 @@ class _FetchResponse:
 def _stub_worker_store(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
     store = MagicMock(spec=SQLiteStore)
     store.get_watchlist_symbols.return_value = []
+    store.get_stocks.return_value = ([], 0, 0)
     monkeypatch.setattr(worker, "SQLiteStore", lambda: store)
     monkeypatch.setattr(worker, "current_discount_rate", lambda: 0.11)
     monkeypatch.setattr(worker, "fetch_largest_buys", lambda: None)
@@ -190,15 +190,15 @@ def test_run_sanity_checks_reports_all_four_required_targets(
     assert ("Unknown", "sanity check") not in pairs
 
 
-def test_gurufocus_dcf_check_recomputes_the_stored_fair_value(tmp_path) -> None:
+def test_gurufocus_dcf_check_compares_the_published_reference(tmp_path) -> None:
     store = SQLiteStore(db_path=tmp_path / "sanity.db")
-    rate = 0.11
     row = {
         "symbol": "AAA",
-        "eps_ttm": 5.0,
-        "eps_growth_10y_pct": 12.0,
-        "dcf_discount_rate_pct": rate * 100,
-        "dcf_fair_value": stockanalysis.dcf_fair_value(5.0, 12.0, rate),
+        "market_cap": 1000.0,
+        "price": 150.0,
+        "dcf_fair_value": 238.78,
+        "dcf_upside_pct": 59.19,
+        "guru_dcf_fair_value": 238.78,
     }
     store.replace_stocks([row])
 

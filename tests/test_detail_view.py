@@ -21,6 +21,17 @@ from stonks.detail_view import (
 FIXTURES = Path(__file__).parent / "fixtures"
 
 
+@pytest.fixture(autouse=True)
+def _clear_streamlit_resource_cache() -> None:
+    # AppTest runs reuse Streamlit's cached store across tests; each test seeds
+    # its own database, so a cached handle from the previous test is stale.
+    import streamlit as st
+
+    st.cache_resource.clear()
+    yield
+    st.cache_resource.clear()
+
+
 def _load(name: str) -> Any:
     return resolve_payload(json.loads((FIXTURES / f"{name}.json").read_text()))
 
@@ -172,10 +183,18 @@ def test_detail_overview_renders_the_card_layout() -> None:
         _drop_row(store)
 
 
-def test_forecast_without_coverage_says_so_once() -> None:
+def test_forecast_without_coverage_says_so_once(tmp_path, monkeypatch) -> None:
     from streamlit.testing.v1 import AppTest
 
+    import stonks.store as store_module
     from stonks.detail import cache_key
+
+    real_store = store_module.SQLiteStore
+    monkeypatch.setattr(
+        store_module,
+        "SQLiteStore",
+        lambda: real_store(db_path=tmp_path / "detail_view.db"),
+    )
     from stonks.store import SQLiteStore
 
     store = SQLiteStore()
