@@ -5,9 +5,10 @@ import logging
 import random
 import sqlite3
 import time
+from collections.abc import Callable, Sequence
 from typing import Any
 
-from stonks import alerts, sanity
+from stonks import alerts, gurufocus, sanity
 from stonks.alerts import buy_opportunity_alerts, daily_move_alerts, evaluate_alerts
 from stonks.config import DATA_DIR, WORKER_INTERVAL_MINUTES
 from stonks.detail import load_page
@@ -17,6 +18,7 @@ from stonks.hedgefollow import (
     apply_flags,
     fetch_largest_buys,
 )
+from stonks.presets import default_screen
 from stonks.stockanalysis import current_discount_rate, fetch_rows
 from stonks.store import SQLiteStore, is_stock_row
 
@@ -29,6 +31,11 @@ logger = logging.getLogger("stonks.worker")
 
 # Headlines per symbol per sync; a busy news day should not bury every other alert.
 NEWS_ALERTS_PER_SYNC = 3
+
+# GuruFocus is a reference site, not the primary provider: refresh only the
+# symbols in the app's default screen so a sync stays bounded.
+GURUFOCUS_MAX_SYMBOLS = 100
+GuruFetch = Callable[[Sequence[str]], dict[str, gurufocus.GuruFocusValues]]
 
 # A failed run retries quickly, then eases off; success restores the normal cadence.
 RETRY_DELAYS_MINUTES = (1, 2, 4, 8, 15)
@@ -145,6 +152,44 @@ def fetch_watched_news(store: SQLiteStore, symbols: list[str]) -> int:
             ):
                 inserted += 1
     return inserted
+
+
+def enrich_gurufocus_values(
+    store: SQLiteStore,
+    *,
+    fetch: GuruFetch = gurufocus.fetch_values,
+    max_symbols: int = GURUFOCUS_MAX_SYMBOLS,
+) -> int:
+    """Copy GuruFocus's published fair values onto the default-screen rows.
+
+    A failed browser session leaves the current values alone. The sanity report
+    will then fail because the reference columns stay empty, rather than treating
+    an unverifiable estimate as agreement.
+    """
+    rows, _, _ = store.get_stocks(
+        filters=default_screen()["filters"], page_size=max_symbols
+    )
+    by_symbol = {
+        row["symbol"]: row for row in rows if row.get("symbol") and is_stock_row(row)
+    }
+    if not by_symbol:
+        return 0
+    try:
+        fetched = fetch(list(by_symbol))
+    except Exception:
+        logger.exception("GuruFocus reference fetch failed")
+        return 0
+    updated = 0
+    for symbol, values in fetched.items():
+        row = by_symbol.get(symbol)
+        if row is None:
+            continue
+        updated_row = gurufocus.values_to_row(row, values)
+        if updated_row == row:
+            continue
+        store.save_stock(symbol, updated_row)
+        updated += 1
+    return updated
 
 
 def _maybe_run_sanity_checks(store: SQLiteStore) -> None:
@@ -280,6 +325,14 @@ def job() -> None:
         )
         store.replace_stocks(rows)
         store.save_metadata("universe_size", len(rows))
+        try:
+            enriched = enrich_gurufocus_values(store)
+            if enriched:
+                logger.info(
+                    "🧠 GuruFocus fair values refreshed for %s symbols", enriched
+                )
+        except Exception:
+            logger.exception("GuruFocus enrichment could not be applied")
         _record_sync_outcome(store, attempted_at, "success", "")
 
         changed = _record_change_alerts(store, priced, previous, rows)

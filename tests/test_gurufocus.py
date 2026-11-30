@@ -1,0 +1,99 @@
+"""Tests for reading reference valuations from GuruFocus term pages."""
+
+from __future__ import annotations
+
+import pytest
+
+from stonks import gurufocus
+from stonks.gurufocus import GuruFocusValues
+
+DCF_HTML = """
+<html><head>
+<meta property="og:title" content="NVIDIA Intrinsic Value: DCF (Earnings Based): $238.78" />
+</head><body>
+<p>1. Discount Rate: d = 11%</p>
+<p>2. Growth Rate in the growth stage: g1 = 20%</p>
+<p>NVIDIA's average EPS without NRI Growth Rate in the past
+10 years was 55.60%, which is no less than 20%. GuruFocus defaults =&gt; Growth Rate: 20%</p>
+<p>EPS without NRI = $7.641.</p>
+<p>7.641 * 31.2501 = 238.78</p>
+</body></html>
+"""
+
+LYNCH_HTML = """
+<html><head>
+<meta property="og:title" content="NVIDIA Peter Lynch Fair Value: $158.98 | Possible Value Trap" />
+</head><body>
+<p>NVDA (NVIDIA) Peter Lynch Fair Value is $158.98 (Nov. 29, 2026).</p>
+<p>What does a Peter Lynch Fair Value of $158.98 mean?</p>
+</body></html>
+"""
+
+
+def test_parse_values_reads_both_fair_values_and_ten_year_growth() -> None:
+    values = gurufocus.parse_values(DCF_HTML, LYNCH_HTML)
+
+    assert values == GuruFocusValues(
+        dcf_fair_value=238.78, lynch_fair_value=158.98, eps_growth_10y_pct=55.6
+    )
+
+
+def test_parse_values_accepts_comma_separated_fair_values() -> None:
+    dcf = DCF_HTML.replace("$238.78", "$1,238.78")
+    lynch = LYNCH_HTML.replace("$158.98", "$1,158.98")
+
+    values = gurufocus.parse_values(dcf, lynch)
+
+    assert values.dcf_fair_value == 1238.78
+    assert values.lynch_fair_value == 1158.98
+
+
+def test_parse_values_accepts_negative_growth() -> None:
+    dcf = DCF_HTML.replace("55.60%", "-12.50%")
+
+    values = gurufocus.parse_values(dcf, LYNCH_HTML)
+
+    assert values.eps_growth_10y_pct == -12.5
+
+
+def test_parse_values_never_turns_a_bot_challenge_into_zero() -> None:
+    values = gurufocus.parse_values("<html>Access denied</html>", "")
+
+    assert values == GuruFocusValues(None, None, None)
+
+
+def test_values_to_row_copies_reference_values_and_recomputes_upsides() -> None:
+    row = {"symbol": "NVDA", "price": 150.0, "eps_growth_10y_pct": None}
+    values = GuruFocusValues(238.78, 158.98, 55.6)
+
+    updated = gurufocus.values_to_row(row, values)
+
+    assert updated["dcf_fair_value"] == 238.78
+    assert updated["guru_dcf_fair_value"] == 238.78
+    assert updated["dcf_upside_pct"] == pytest.approx(59.18666666666667)
+    assert updated["lynch_fair_value"] == 158.98
+    assert updated["guru_lynch_fair_value"] == 158.98
+    assert updated["lynch_upside_pct"] == pytest.approx(5.986666666666675)
+    assert updated["eps_growth_10y_pct"] == 55.6
+    # The source row stays untouched so callers can still use the provider data.
+    assert row == {"symbol": "NVDA", "price": 150.0, "eps_growth_10y_pct": None}
+
+
+def test_values_to_row_ignores_missing_references() -> None:
+    row = {"symbol": "NVDA", "price": 150.0, "dcf_fair_value": 99.0}
+    updated = gurufocus.values_to_row(row, GuruFocusValues(None, None, None))
+
+    assert updated == row
+
+
+def test_fetch_values_uses_the_supplied_page_loader() -> None:
+    seen: list[list[str]] = []
+
+    def loader(symbols: list[str]) -> dict[str, tuple[str, str]]:
+        seen.append(symbols)
+        return {"NVDA": (DCF_HTML, LYNCH_HTML)}
+
+    values = gurufocus.fetch_values(["NVDA"], loader=loader)
+
+    assert seen == [["NVDA"]]
+    assert values["NVDA"] == GuruFocusValues(238.78, 158.98, 55.6)
