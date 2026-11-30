@@ -119,6 +119,27 @@ def test_advisor_system_instruction_states_weight_units():
     assert "0.30" in ADVISOR_SYSTEM_INSTRUCTION
 
 
+@pytest.mark.parametrize(
+    ("flag", "expected"),
+    [
+        (1, "Yes — whale"),
+        (0, "No — not in largest buys"),
+        (None, "Unknown — HedgeFollow unavailable"),
+    ],
+)
+def test_advisor_prompt_explains_the_13f_whale_flag(flag, expected):
+    prompt = advisor_report_prompt(
+        [{"symbol": "AAA", "price": 10, "hedge_fund_buys": flag}],
+        1,
+        [],
+        None,
+    )
+
+    assert f"| AAA | 10.00 | {expected} |" in prompt
+    assert "13F Whale" in prompt
+    assert "| 1.00 |" not in prompt
+
+
 def test_advisor_prompt_bounds_candidate_rows_for_provider():
     rows = [{"symbol": f"S{i:03d}", "price": i + 1} for i in range(120)]
     holdings = [

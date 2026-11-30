@@ -579,7 +579,12 @@ def advisor_report_prompt(
         [
             (
                 str(row.get("symbol") or "-"),
-                *[_value_text(row.get(key)) for key, _ in fields],
+                *[
+                    _whale_text(row.get(key))
+                    if key == "hedge_fund_buys"
+                    else _value_text(row.get(key))
+                    for key, _ in fields
+                ],
             )
             for row in prompt_rows
         ],
@@ -642,9 +647,23 @@ def _symbol_row_pairs(row: Mapping[str, Any]) -> list[tuple[str, str]]:
         if key == "price":
             label = "Price today"
         value = row.get(key)
-        text = _pct(value) if key.endswith("_pct") else _value_text(value)
+        if key == "hedge_fund_buys":
+            text = _whale_text(value)
+        else:
+            text = _pct(value) if key.endswith("_pct") else _value_text(value)
         pairs.append((label, text))
     return pairs
+
+
+def _whale_text(value: Any) -> str:
+    """Explain the 13F flag instead of showing a bare 1.00 or 0.00."""
+    if value is None:
+        return "Unknown — HedgeFollow unavailable"
+    try:
+        flagged = float(value) == 1.0
+    except (TypeError, ValueError):
+        return "Unknown — HedgeFollow unavailable"
+    return "Yes — whale" if flagged else "No — not in largest buys"
 
 
 _OVERVIEW_LABELS: tuple[tuple[str, str], ...] = (
