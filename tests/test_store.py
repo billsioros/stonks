@@ -282,14 +282,13 @@ class TestSQLiteStore:
     def test_positions_schema_rejects_unsupported_currency(
         self, store: SQLiteStore
     ) -> None:
-        with pytest.raises(sqlite3.IntegrityError):
-            with store._connect() as conn:
-                conn.execute(
-                    """INSERT INTO positions
-                       (symbol, quantity, price, currency, added_at)
-                       VALUES (?, ?, ?, ?, ?)""",
-                    ("AAA", 1.0, 10.0, "GBP", 0.0),
-                )
+        with pytest.raises(sqlite3.IntegrityError), store._connect() as conn:
+            conn.execute(
+                """INSERT INTO positions
+                   (symbol, quantity, price, currency, added_at)
+                   VALUES (?, ?, ?, ?, ?)""",
+                ("AAA", 1.0, 10.0, "GBP", 0.0),
+            )
 
     def test_get_monitored_symbols_unions_watchlist_and_positions(
         self, store: SQLiteStore

@@ -20,6 +20,10 @@ COPY README.md ./
 # Install the project itself
 RUN uv sync --frozen --no-dev
 
+# GuruFocus term pages render their estimates in the browser.
+ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
+RUN uv run playwright install --with-deps chromium
+
 # Create data directory
 RUN mkdir -p data/cache
 
