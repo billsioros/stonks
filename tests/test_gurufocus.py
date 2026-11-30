@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import httpx
 import pytest
 
 from stonks import gurufocus
@@ -46,6 +47,22 @@ def test_parse_values_accepts_comma_separated_fair_values() -> None:
 
     assert values.dcf_fair_value == 1238.78
     assert values.lynch_fair_value == 1158.98
+
+
+def test_parse_values_ignores_truncated_reader_title() -> None:
+    dcf = """
+    Title: MICRON TECHNOLOGY Intrinsic Value: DCF (Earnings Based): $85
+    What does a Intrinsic Value: DCF (Earnings Based) of $857.35 mean?
+    """
+    lynch = """
+    Title: MICRON TECHNOLOGY Peter Lynch Fair Value: $1,857.25
+    What does a Peter Lynch Fair Value of $1,857.25 mean?
+    """
+
+    values = gurufocus.parse_values(dcf, lynch)
+
+    assert values.dcf_fair_value == 857.35
+    assert values.lynch_fair_value == 1857.25
 
 
 def test_parse_values_accepts_negative_growth() -> None:
@@ -97,6 +114,39 @@ def test_fetch_values_uses_the_supplied_page_loader() -> None:
 
     assert seen == [["NVDA"]]
     assert values["NVDA"] == GuruFocusValues(238.78, 158.98, 55.6)
+
+
+def test_load_pages_retries_a_rate_limited_page(monkeypatch) -> None:
+    sleeps: list[float] = []
+    calls: list[str] = []
+    monkeypatch.setattr(gurufocus, "sleep", sleeps.append)
+
+    class Response:
+        def __init__(self, status_code: int, text: str) -> None:
+            self.status_code = status_code
+            self.text = text
+
+        def raise_for_status(self) -> None:
+            if self.status_code != 200:
+                raise httpx.HTTPStatusError(
+                    "rate limited",
+                    request=httpx.Request("GET", "https://r.jina.ai/"),
+                    response=httpx.Response(self.status_code),
+                )
+
+    def fake_get(url: str, *, timeout: float) -> Response:
+        calls.append(url)
+        if len(calls) == 1:
+            return Response(429, "")
+        return Response(200, DCF_HTML if "intrinsic-value" in url else LYNCH_HTML)
+
+    monkeypatch.setattr(gurufocus.httpx, "get", fake_get)
+
+    pages = gurufocus.load_pages(["NVDA"])
+
+    assert pages == {"NVDA": (DCF_HTML, LYNCH_HTML)}
+    assert sleeps == [1.0]
+    assert len(calls) == 3
 
 
 def test_load_pages_reads_both_gurufocus_pages_through_the_reader(monkeypatch) -> None:

@@ -12,6 +12,7 @@ from __future__ import annotations
 import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from time import sleep
 from typing import Any
 
 import httpx
@@ -24,6 +25,7 @@ LYNCH_URL = "https://www.gurufocus.com/term/peter-lynch-fair-value/{symbol}"
 # reader proxy returns the rendered term pages, which are plain public pages.
 READER_PREFIX = "https://r.jina.ai/"
 REQUEST_TIMEOUT_SECONDS = 30.0
+RATE_LIMIT_BACKOFF_SECONDS = (1.0, 2.0, 4.0, 8.0)
 
 _NUMBER = r"(-?[\d,]+(?:\.\d+)?)"
 _DCF_VALUE = re.compile(
@@ -50,7 +52,10 @@ class GuruFocusValues:
 
 
 def _number(pattern: re.Pattern[str], html: str) -> float | None:
-    match = pattern.search(html or "")
+    # The reader truncates its `Title:` line, which can cut a value in half
+    # (e.g. `$857.35` becomes `$85`). The page body repeats the full value.
+    body = re.sub(r"(?im)^[ \t]*Title:.*$", "", html or "")
+    match = pattern.search(body)
     if not match:
         return None
     try:
@@ -86,6 +91,23 @@ def values_to_row(row: Mapping[str, Any], values: GuruFocusValues) -> dict[str, 
     return updated
 
 
+def _rendered_page(url: str) -> str:
+    """Read one page, retrying the reader's rate limit before giving up."""
+    for delay in (*RATE_LIMIT_BACKOFF_SECONDS, None):
+        try:
+            response = httpx.get(url, timeout=REQUEST_TIMEOUT_SECONDS)
+            response.raise_for_status()
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code != 429 or delay is None:
+                return ""
+            sleep(delay)
+        except httpx.HTTPError:
+            return ""
+        else:
+            return response.text
+    return ""
+
+
 def load_pages(symbols: Sequence[str]) -> dict[str, tuple[str, str]]:
     """Read both term pages for every symbol through the rendered-page proxy."""
     pages: dict[str, tuple[str, str]] = {}
@@ -93,13 +115,7 @@ def load_pages(symbols: Sequence[str]) -> dict[str, tuple[str, str]]:
         rendered: list[str] = []
         for template in (DCF_URL, LYNCH_URL):
             url = READER_PREFIX + template.format(symbol=symbol)
-            try:
-                response = httpx.get(url, timeout=REQUEST_TIMEOUT_SECONDS)
-                response.raise_for_status()
-            except httpx.HTTPError:
-                rendered.append("")
-            else:
-                rendered.append(response.text)
+            rendered.append(_rendered_page(url))
         pages[symbol] = (rendered[0], rendered[1])
     return pages
 
