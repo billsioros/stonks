@@ -2,9 +2,9 @@
 
 The screener provider omits 10-year EPS growth for every symbol, so local DCF
 fair values cannot be computed. GuruFocus publishes both fair-value estimates
-and the growth input on its per-symbol term pages. Those pages are rendered by
-JavaScript and block plain HTTP clients, so a headless browser loads them and
-the small parsers here extract the published numbers.
+and the growth input on its per-symbol term pages. Those pages serve a
+Cloudflare challenge to datacenter browsers, so a rendered-page reader proxy
+loads them and the small parsers here extract the published numbers.
 """
 
 from __future__ import annotations
@@ -14,10 +14,16 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
+import httpx
+
 from stonks.valuation import upside_pct
 
 DCF_URL = "https://www.gurufocus.com/term/intrinsic-value-dcf-earnings-based/{symbol}"
 LYNCH_URL = "https://www.gurufocus.com/term/peter-lynch-fair-value/{symbol}"
+# GuruFocus serves a Cloudflare challenge to datacenter browsers. The public
+# reader proxy returns the rendered term pages, which are plain public pages.
+READER_PREFIX = "https://r.jina.ai/"
+REQUEST_TIMEOUT_SECONDS = 30.0
 
 _NUMBER = r"(-?[\d,]+(?:\.\d+)?)"
 _DCF_VALUE = re.compile(
@@ -81,26 +87,20 @@ def values_to_row(row: Mapping[str, Any], values: GuruFocusValues) -> dict[str, 
 
 
 def load_pages(symbols: Sequence[str]) -> dict[str, tuple[str, str]]:
-    """Load both term pages for every symbol in one headless Chromium session."""
-    from playwright.sync_api import sync_playwright
-
+    """Read both term pages for every symbol through the rendered-page proxy."""
     pages: dict[str, tuple[str, str]] = {}
-    with sync_playwright() as playwright:
-        browser = playwright.chromium.launch(headless=True)
-        try:
-            page = browser.new_page()
-            for symbol in symbols:
-                rendered: list[str] = []
-                for template in (DCF_URL, LYNCH_URL):
-                    response = page.goto(
-                        template.format(symbol=symbol),
-                        wait_until="domcontentloaded",
-                        timeout=30_000,
-                    )
-                    rendered.append(page.content() if response and response.ok else "")
-                pages[symbol] = (rendered[0], rendered[1])
-        finally:
-            browser.close()
+    for symbol in symbols:
+        rendered: list[str] = []
+        for template in (DCF_URL, LYNCH_URL):
+            url = READER_PREFIX + template.format(symbol=symbol)
+            try:
+                response = httpx.get(url, timeout=REQUEST_TIMEOUT_SECONDS)
+                response.raise_for_status()
+            except httpx.HTTPError:
+                rendered.append("")
+            else:
+                rendered.append(response.text)
+        pages[symbol] = (rendered[0], rendered[1])
     return pages
 
 

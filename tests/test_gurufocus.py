@@ -97,3 +97,42 @@ def test_fetch_values_uses_the_supplied_page_loader() -> None:
 
     assert seen == [["NVDA"]]
     assert values["NVDA"] == GuruFocusValues(238.78, 158.98, 55.6)
+
+
+def test_load_pages_reads_both_gurufocus_pages_through_the_reader(monkeypatch) -> None:
+    calls: list[tuple[str, float]] = []
+
+    class Response:
+        status_code = 200
+
+        def __init__(self, text: str) -> None:
+            self.text = text
+
+        def raise_for_status(self) -> None:
+            return None
+
+    def fake_get(url: str, *, timeout: float) -> Response:
+        calls.append((url, timeout))
+        return Response(DCF_HTML if "intrinsic-value" in url else LYNCH_HTML)
+
+    monkeypatch.setattr(gurufocus.httpx, "get", fake_get)
+
+    pages = gurufocus.load_pages(["NVDA"])
+
+    assert calls == [
+        (
+            (
+                "https://r.jina.ai/https://www.gurufocus.com/term/"
+                "intrinsic-value-dcf-earnings-based/NVDA"
+            ),
+            30.0,
+        ),
+        (
+            (
+                "https://r.jina.ai/https://www.gurufocus.com/term/"
+                "peter-lynch-fair-value/NVDA"
+            ),
+            30.0,
+        ),
+    ]
+    assert pages == {"NVDA": (DCF_HTML, LYNCH_HTML)}
