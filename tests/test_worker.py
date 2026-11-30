@@ -69,6 +69,51 @@ def test_job_persists_every_fetched_row(monkeypatch):
     store.save_metadata.assert_any_call("universe_size", 2)
 
 
+def test_job_keeps_last_known_gurufocus_values_when_refresh_is_throttled(
+    monkeypatch,
+):
+    store = _stub_store(monkeypatch)
+    _stub_discount_rate(monkeypatch)
+    _stub_largest_buys(monkeypatch)
+    previous = {
+        "symbol": "AAA",
+        "price": 100.0,
+        "dcf_fair_value": 150.0,
+        "guru_dcf_fair_value": 150.0,
+        "lynch_fair_value": 120.0,
+        "guru_lynch_fair_value": 120.0,
+        "eps_growth_10y_pct": 15.0,
+    }
+    store.get_stocks.side_effect = [([previous], 1, 1), ([], 0, 0)]
+    monkeypatch.setattr(worker, "enrich_gurufocus_values", lambda s: 0)
+    rows = [{"symbol": "AAA", "price": 120.0}]
+    monkeypatch.setattr("stonks.worker.fetch_rows", lambda discount_rate=None: rows)
+
+    job()
+
+    assert rows[0]["guru_dcf_fair_value"] == 150.0
+    assert rows[0]["dcf_fair_value"] == 150.0
+    assert rows[0]["dcf_upside_pct"] == pytest.approx(25.0)
+    assert rows[0]["guru_lynch_fair_value"] == 120.0
+    assert rows[0]["lynch_fair_value"] == 120.0
+    assert rows[0]["lynch_upside_pct"] == pytest.approx(0.0)
+    assert rows[0]["eps_growth_10y_pct"] == 15.0
+
+
+def test_sanity_log_flags_an_unverifiable_check(monkeypatch, caplog):
+    store = MagicMock(spec=SQLiteStore)
+    store.get_metadata.return_value = "0"
+    result = sanity.CheckResult("GuruFocus", "DCF model", None, "no stored references")
+    monkeypatch.setattr(sanity, "run_sanity_checks", lambda s: [result])
+    monkeypatch.setattr(sanity, "save_report", lambda s, results, **kwargs: None)
+
+    with caplog.at_level("WARNING", logger="stonks.worker"):
+        worker._maybe_run_sanity_checks(store)
+
+    assert "GuruFocus" in caplog.text
+    assert "Cross-checks agree" not in caplog.text
+
+
 def test_job_skips_writes_when_fetch_returns_no_rows(monkeypatch):
     store = _stub_store(monkeypatch)
     _stub_discount_rate(monkeypatch)

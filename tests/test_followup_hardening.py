@@ -42,6 +42,7 @@ class _FetchResponse:
 def _stub_worker_store(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
     store = MagicMock(spec=SQLiteStore)
     store.get_watchlist_symbols.return_value = []
+    store.get_stocks.return_value = ([], 0, 0)
     monkeypatch.setattr(worker, "SQLiteStore", lambda: store)
     monkeypatch.setattr(worker, "current_discount_rate", lambda: 0.11)
     monkeypatch.setattr(worker, "fetch_largest_buys", lambda: None)

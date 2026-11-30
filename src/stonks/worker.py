@@ -21,6 +21,7 @@ from stonks.hedgefollow import (
 from stonks.presets import default_screen
 from stonks.stockanalysis import current_discount_rate, fetch_rows
 from stonks.store import SQLiteStore, is_stock_row
+from stonks.valuation import upside_pct
 
 logging.basicConfig(
     level=logging.INFO,
@@ -42,6 +43,60 @@ RETRY_DELAYS_MINUTES = (1, 2, 4, 8, 15)
 RETRY_JITTER_SECONDS = 10.0
 
 _now = time.time
+
+
+# Published GuruFocus values are reference data: keep the last good snapshot
+# when a rate-limited refresh cannot repopulate them after replace_stocks().
+_GURU_REFERENCE_FIELDS = ("guru_dcf_fair_value", "guru_lynch_fair_value")
+_GURU_CARRY_FIELDS = (
+    "dcf_fair_value",
+    "guru_dcf_fair_value",
+    "lynch_fair_value",
+    "guru_lynch_fair_value",
+    "eps_growth_10y_pct",
+)
+_FAIR_VALUE_UPSIDE_FIELDS = {
+    "dcf_fair_value": "dcf_upside_pct",
+    "lynch_fair_value": "lynch_upside_pct",
+}
+
+
+def _gurufocus_snapshot(store: SQLiteStore) -> dict[str, dict[str, Any]]:
+    """Read the last published GuruFocus values before the snapshot is replaced."""
+    rows, _, _ = store.get_stocks(
+        filters=default_screen()["filters"], page_size=GURUFOCUS_MAX_SYMBOLS
+    )
+    snapshot: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        symbol = row.get("symbol")
+        if not symbol or not any(
+            row.get(field) is not None for field in _GURU_REFERENCE_FIELDS
+        ):
+            continue
+        snapshot[symbol] = {
+            field: row[field]
+            for field in _GURU_CARRY_FIELDS
+            if row.get(field) is not None
+        }
+    return snapshot
+
+
+def _restore_gurufocus_values(
+    rows: list[dict[str, Any]], snapshot: dict[str, dict[str, Any]]
+) -> None:
+    """Reapply published values and recompute upsides against the fresh price."""
+    for row in rows:
+        carried = snapshot.get(row.get("symbol"))
+        if not carried:
+            continue
+        for fair_field, upside_field in _FAIR_VALUE_UPSIDE_FIELDS.items():
+            fair_value = carried.get(fair_field)
+            if fair_value is not None:
+                row[fair_field] = fair_value
+                row[upside_field] = upside_pct(fair_value, row.get("price"))
+        for field in (*_GURU_REFERENCE_FIELDS, "eps_growth_10y_pct"):
+            if row.get(field) is None and field in carried:
+                row[field] = carried[field]
 
 
 def _watched_rows(store: SQLiteStore, symbols: set[str]) -> dict[str, dict[str, Any]]:
@@ -208,9 +263,9 @@ def _maybe_run_sanity_checks(store: SQLiteStore) -> None:
     except Exception:
         logger.exception("Cross-checks could not be refreshed")
         return
-    diverged = [result.platform for result in results if result.ok is False]
-    if diverged:
-        logger.warning("⚠️ Cross-check diverged on: %s", ", ".join(diverged))
+    failed = [result.platform for result in results if result.ok is not True]
+    if failed:
+        logger.warning("⚠️ Cross-check failed or unverifiable on: %s", ", ".join(failed))
     else:
         logger.info("✅ Cross-checks agree with the reference sites")
 
@@ -268,6 +323,7 @@ def job() -> None:
         store.prune_alerts()
         held = set(store.get_position_symbols())
         stored = _watched_rows(store, set(store.get_monitored_symbols()))
+        gurufocus_snapshot = _gurufocus_snapshot(store)
         priced = {
             symbol
             for symbol, row in stored.items()
@@ -323,6 +379,7 @@ def job() -> None:
             for symbol in sorted(held)
             if symbol in stored and symbol not in fetched_symbols
         )
+        _restore_gurufocus_values(rows, gurufocus_snapshot)
         store.replace_stocks(rows)
         store.save_metadata("universe_size", len(rows))
         try:
