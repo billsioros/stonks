@@ -2,6 +2,33 @@
 
 <!-- version list -->
 
+## v2.13.0 (2026-12-01)
+
+### Bug Fixes
+
+- Keep screener table height when rows are tinted
+  ([`2cbd073`](https://github.com/billsioros/stonks/commit/2cbd07363a885d6195c774789037f2dc9ea176c1))
+
+### Code Style
+
+- Align masthead and page spacing with roomies
+  ([`8995ba2`](https://github.com/billsioros/stonks/commit/8995ba26b502cbac5871bd79bf1b9ea2002aac8d))
+
+- Align tabs, sidebar, portfolio cards, and tables with roomies
+  ([`2ce8368`](https://github.com/billsioros/stonks/commit/2ce83689eb48b468761b065f9a81789ebeacc64f))
+
+- Separate sidebar sections like roomies
+  ([`2188d43`](https://github.com/billsioros/stonks/commit/2188d43bcc2018cde771d596750f752219895fcf))
+
+### Features
+
+- Grade screener buy signals and let the advisor choose pick count
+  ([`e71e910`](https://github.com/billsioros/stonks/commit/e71e9109ed5958d7db66c4a00e9c7aa15bb86aa5))
+
+- Hint graded picks in the advisor and move backtests to the sidebar
+  ([`363009f`](https://github.com/billsioros/stonks/commit/363009f11df6cb3e62f929ee94f8e69da848b543))
+
+
 ## v2.12.0 (2026-11-30)
 
 ### Bug Fixes
