@@ -95,10 +95,10 @@ html, body, [class*="css"], .stMarkdown, .stText, p, span, li, label, div {
     background: transparent !important;
 }
 
+/* Let Streamlit's wide-mode spacing match the roomies dashboard; the only
+   override is the clearance the fixed footer needs. */
 .main .block-container {
-    padding-top: 1.5rem !important;
     padding-bottom: 3.5rem !important;
-    max-width: 100% !important;
 }
 
 /* Sidebar */
@@ -108,7 +108,6 @@ section[data-testid="stSidebar"] {
 }
 
 section[data-testid="stSidebar"] .block-container {
-    padding-top: 1rem !important;
     padding-bottom: 3.5rem !important;
 }
 
@@ -138,17 +137,11 @@ h2 { border-bottom: 1px solid var(--border-color); padding-bottom: 8px; }
     width: 56px;
     height: 56px;
     flex: none;
-    display: grid;
-    place-items: center;
-    border-radius: 14px;
-    overflow: hidden;
-    font-size: 2.6rem;
-    line-height: 1;
 }
 
 .sk-brand h1 {
     font-weight: 700;
-    font-size: clamp(2.2rem, 4vw, 3rem);
+    font-size: clamp(3rem, 5.5vw, 4rem);
     letter-spacing: -0.03em;
     line-height: 1;
     margin: 0 !important;
@@ -164,6 +157,14 @@ h2 { border-bottom: 1px solid var(--border-color); padding-bottom: 8px; }
     margin: 0;
     color: var(--text-secondary);
     font-size: 0.85rem;
+}
+
+.custom-subtitle {
+    font-size: 1.25rem;
+    color: #a1a1aa;
+    margin-bottom: 2.5rem;
+    letter-spacing: -0.01em;
+    font-weight: 400;
 }
 
 .sk-badges {
@@ -1006,7 +1007,11 @@ def render_header(store: SQLiteStore) -> None:
         f"""
     <div class="sk-head">
         <div class="sk-brand">
-            <div class="sk-mark">📈</div>
+            <svg class="sk-mark" viewBox="0 0 56 56" fill="none" aria-hidden="true">
+                <path d="M8 48V8M8 48h40" stroke="#6366f1" stroke-width="3.5" stroke-linecap="round"/>
+                <path d="M16 37l9-9 7 6 12-13" stroke="#6366f1" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/>
+                <circle cx="44" cy="21" r="4" fill="#6366f1"/>
+            </svg>
             <h1>Stonks</h1>
         </div>
         <div class="sk-meta">
@@ -1014,6 +1019,10 @@ def render_header(store: SQLiteStore) -> None:
         </div>
     </div>
     """,
+        unsafe_allow_html=True,
+    )
+    st.markdown(
+        '<p class="custom-subtitle">Analyze stocks, trends, and opportunities.</p>',
         unsafe_allow_html=True,
     )
 
