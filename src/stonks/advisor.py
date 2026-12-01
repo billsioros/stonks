@@ -47,8 +47,10 @@ _FULL_PERCENT = 100.0
 _ADVISOR_SCOPE_KEY = "advisor-llm-report"
 _ADVISOR_HEADING = "🧠 AI report"
 _ADVISOR_PICK_COUNT_KEY = "advisor_pick_count"
+_ADVISOR_AUTO_PICK_COUNT_KEY = "advisor_auto_pick_count"
 _ADVISOR_GENERATE_KEY = "advisor_generate"
 _DEFAULT_PICK_COUNT = 5
+_DEFAULT_AUTO_PICK_COUNT = True
 _MIN_PICK_COUNT = 1
 _MAX_PICK_COUNT = 10
 _NO_MATCHES_MESSAGE = "⚠️ No stocks match your current filters"
@@ -413,12 +415,18 @@ def render_advisor_tab(store: SQLiteStore) -> None:
 
     fingerprint = universe_fingerprint(active_filters, search_query)
 
-    # Read the current count before rendering the widget; Streamlit has already
-    # applied any pending widget change to session state on this rerun.
-    pick_count = _current_pick_count()
+    # Read the current count mode before rendering the widgets; Streamlit has
+    # already applied any pending widget change to session state on this rerun.
+    auto_pick_count = _auto_pick_count()
+    pick_count = None if auto_pick_count else _current_pick_count()
 
     state = st.session_state.get(_ADVISOR_SCOPE_KEY)
-    initial_stale = _is_stale(state, pick_count=pick_count, fingerprint=fingerprint)
+    initial_stale = _is_stale(
+        state,
+        pick_count=pick_count,
+        auto_pick_count=auto_pick_count,
+        fingerprint=fingerprint,
+    )
 
     matching = advisor_candidate_rows(
         store,
@@ -457,15 +465,29 @@ def render_advisor_tab(store: SQLiteStore) -> None:
     controls_slot = st.container()
 
     with count_slot:
-        pick_count = int(
-            st.number_input(
-                "How many picks?",
-                key=_ADVISOR_PICK_COUNT_KEY,
-                min_value=_MIN_PICK_COUNT,
-                max_value=_MAX_PICK_COUNT,
-                value=_DEFAULT_PICK_COUNT,
+        auto_pick_count = bool(
+            st.toggle(
+                "Let AI choose the number of picks",
+                value=_DEFAULT_AUTO_PICK_COUNT,
+                key=_ADVISOR_AUTO_PICK_COUNT_KEY,
+                help=(
+                    "The advisor includes only the candidates the evidence "
+                    "supports, up to 10."
+                ),
             )
         )
+        if auto_pick_count:
+            pick_count = None
+        else:
+            pick_count = int(
+                st.number_input(
+                    "How many picks?",
+                    key=_ADVISOR_PICK_COUNT_KEY,
+                    min_value=_MIN_PICK_COUNT,
+                    max_value=_MAX_PICK_COUNT,
+                    value=_DEFAULT_PICK_COUNT,
+                )
+            )
     with controls_slot:
         clicked = st.button("✨ Generate recommendations", key=_ADVISOR_GENERATE_KEY)
 
@@ -475,6 +497,7 @@ def render_advisor_tab(store: SQLiteStore) -> None:
             store,
             candidates=candidates,
             pick_count=pick_count,
+            auto_pick_count=auto_pick_count,
             positions=positions,
             fingerprint=fingerprint,
         )
@@ -482,19 +505,29 @@ def render_advisor_tab(store: SQLiteStore) -> None:
 
     # Warn after Generate, so a successful refresh never pairs a stale banner
     # with brand-new picks. Empty-pool early returns use `initial_stale`.
-    stale = _is_stale(state, pick_count=pick_count, fingerprint=fingerprint)
+    stale = _is_stale(
+        state,
+        pick_count=pick_count,
+        auto_pick_count=auto_pick_count,
+        fingerprint=fingerprint,
+    )
     if stale:
         with controls_slot:
             st.warning(_STALE_MESSAGE)
 
     parsed = state.get("report") if isinstance(state, Mapping) else None
-    # A stale result was generated for its own pick count, so keep showing all
-    # of those picks instead of truncating them to the newly selected count.
-    display_count = pick_count
+    # A stale result was generated for its own count mode/count, so keep showing
+    # its picks instead of truncating them to the newly selected values.
     if stale and isinstance(state, Mapping):
         stored_count = state.get("pick_count")
         if isinstance(stored_count, int) and not isinstance(stored_count, bool):
             display_count = stored_count
+        else:
+            display_count = _MAX_PICK_COUNT
+    elif auto_pick_count:
+        display_count = _MAX_PICK_COUNT
+    else:
+        display_count = pick_count or 0
     summary, _stale_fx = portfolio_snapshot(store, include_history=False)
     holdings = [
         (holding.symbol, holding.market_usd)
@@ -530,6 +563,7 @@ def render_advisor_tab(store: SQLiteStore) -> None:
             prompt_factory=_debug_prompt,
             candidates=candidates,
             pick_count=pick_count,
+            auto_pick_count=auto_pick_count,
             fingerprint=fingerprint,
         )
 
@@ -591,7 +625,7 @@ def render_advisor_tab(store: SQLiteStore) -> None:
 
 
 def _current_pick_count() -> int:
-    """The pick count currently selected, clamped to the widget's range."""
+    """The fixed pick count currently selected, clamped to the widget's range."""
     raw = st.session_state.get(_ADVISOR_PICK_COUNT_KEY, _DEFAULT_PICK_COUNT)
     try:
         count = int(raw)
@@ -600,13 +634,26 @@ def _current_pick_count() -> int:
     return max(_MIN_PICK_COUNT, min(_MAX_PICK_COUNT, count))
 
 
-def _is_stale(state: Any, *, pick_count: int, fingerprint: str) -> bool:
-    """A stored result is stale when count or universe fingerprint changed."""
+def _auto_pick_count() -> bool:
+    """Whether the advisor chooses the pick count instead of a fixed number."""
+    return bool(
+        st.session_state.get(_ADVISOR_AUTO_PICK_COUNT_KEY, _DEFAULT_AUTO_PICK_COUNT)
+    )
+
+
+def _is_stale(
+    state: Any, *, pick_count: int | None, auto_pick_count: bool, fingerprint: str
+) -> bool:
+    """A stored result is stale when its count mode, count or universe changed."""
     if not isinstance(state, Mapping):
         return False
-    return (
-        state.get("pick_count") != pick_count or state.get("fingerprint") != fingerprint
-    )
+    if state.get("auto_pick_count", False) != auto_pick_count:
+        return True
+    if state.get("fingerprint") != fingerprint:
+        return True
+    if auto_pick_count:
+        return False
+    return state.get("pick_count") != pick_count
 
 
 def _store_generation_failure(
@@ -614,17 +661,19 @@ def _store_generation_failure(
     *,
     prompt: str,
     raw: str,
-    pick_count: int,
+    pick_count: int | None,
+    auto_pick_count: bool,
     fingerprint: str,
 ) -> None:
-    """Store the same six keys on any failure, keeping whatever was gathered."""
+    """Store the same seven keys on any failure, keeping whatever was gathered."""
     st.session_state[scope_key] = {
         "report": None,
         "raw": raw,
         "prompt": prompt,
         "pick_count": pick_count,
+        "auto_pick_count": auto_pick_count,
         "fingerprint": fingerprint,
-        "shortfall": pick_count,
+        "shortfall": 0 if auto_pick_count else (pick_count or 0),
     }
 
 
@@ -634,17 +683,26 @@ def _store_advisor_result(
     parsed: report.AdvisorReport,
     raw: str,
     prompt: str,
-    pick_count: int,
+    pick_count: int | None,
+    auto_pick_count: bool,
     fingerprint: str,
 ) -> None:
-    """Store a parsed reply under the six keys the rest of the tab reads."""
+    """Store a parsed reply under the seven keys the rest of the tab reads."""
+    stored_count = (
+        min(len(parsed.picks), _MAX_PICK_COUNT)
+        if auto_pick_count
+        else (pick_count or 0)
+    )
     st.session_state[scope_key] = {
         "report": parsed,
         "raw": raw,
         "prompt": prompt,
-        "pick_count": pick_count,
+        "pick_count": stored_count,
+        "auto_pick_count": auto_pick_count,
         "fingerprint": fingerprint,
-        "shortfall": max(0, pick_count - len(parsed.picks)),
+        "shortfall": (
+            0 if auto_pick_count else max(0, (pick_count or 0) - len(parsed.picks))
+        ),
     }
 
 
@@ -653,7 +711,8 @@ def _apply_pasted_advisor_report(
     raw: str,
     prompt_factory: Callable[[], str],
     candidates: Sequence[Mapping[str, Any]],
-    pick_count: int,
+    pick_count: int | None,
+    auto_pick_count: bool,
     fingerprint: str,
 ) -> str | None:
     """Parse an externally generated reply into the same state as Generate."""
@@ -663,6 +722,7 @@ def _apply_pasted_advisor_report(
             prompt="",
             raw=raw,
             pick_count=pick_count,
+            auto_pick_count=auto_pick_count,
             fingerprint=fingerprint,
         )
         return "Pasted advisor response is empty."
@@ -675,6 +735,7 @@ def _apply_pasted_advisor_report(
             prompt="",
             raw=raw,
             pick_count=pick_count,
+            auto_pick_count=auto_pick_count,
             fingerprint=fingerprint,
         )
         return f"Could not build advisor prompt: {exc}"
@@ -687,6 +748,7 @@ def _apply_pasted_advisor_report(
             prompt=prompt,
             raw=raw,
             pick_count=pick_count,
+            auto_pick_count=auto_pick_count,
             fingerprint=fingerprint,
         )
         return f"Could not parse pasted advisor response: {exc}"
@@ -697,6 +759,7 @@ def _apply_pasted_advisor_report(
         raw=raw,
         prompt=prompt,
         pick_count=pick_count,
+        auto_pick_count=auto_pick_count,
         fingerprint=fingerprint,
     )
     return None
@@ -706,7 +769,8 @@ def _generate_advisor_report(
     store: SQLiteStore,
     *,
     candidates: Sequence[Mapping[str, Any]],
-    pick_count: int,
+    pick_count: int | None,
+    auto_pick_count: bool,
     positions: list[dict[str, Any]],
     fingerprint: str,
 ) -> str | None:
@@ -714,9 +778,9 @@ def _generate_advisor_report(
 
     Each phase fails on its own so the drawer can name the phase that failed.
     Only provider exceptions use `report.explain_error`; prompt-build and parse
-    failures return a phase-specific message. Every failure stores the six keys
-    with `report=None`, the `prompt`/`raw` gathered so far, and a shortfall
-    equal to the requested pick count.
+    failures return a phase-specific message. Every failure stores the seven
+    keys with `report=None`, the `prompt`/`raw` gathered so far, and a shortfall
+    equal to the requested pick count (zero when the advisor chooses the count).
     """
     scope_key = _ADVISOR_SCOPE_KEY
     prompt = ""
@@ -731,6 +795,7 @@ def _generate_advisor_report(
             prompt="",
             raw="",
             pick_count=pick_count,
+            auto_pick_count=auto_pick_count,
             fingerprint=fingerprint,
         )
         return f"Could not build advisor prompt: {exc}"
@@ -747,6 +812,7 @@ def _generate_advisor_report(
             prompt=prompt,
             raw="",
             pick_count=pick_count,
+            auto_pick_count=auto_pick_count,
             fingerprint=fingerprint,
         )
         return report.explain_error(exc)
@@ -757,6 +823,7 @@ def _generate_advisor_report(
             prompt=prompt,
             raw=raw,
             pick_count=pick_count,
+            auto_pick_count=auto_pick_count,
             fingerprint=fingerprint,
         )
         return "Advisor provider returned an empty reply; try Generate again."
@@ -769,6 +836,7 @@ def _generate_advisor_report(
             prompt=prompt,
             raw=raw,
             pick_count=pick_count,
+            auto_pick_count=auto_pick_count,
             fingerprint=fingerprint,
         )
         return f"Could not parse advisor response: {exc}"
@@ -779,6 +847,7 @@ def _generate_advisor_report(
         raw=raw,
         prompt=prompt,
         pick_count=pick_count,
+        auto_pick_count=auto_pick_count,
         fingerprint=fingerprint,
     )
     return None
@@ -788,13 +857,16 @@ def _build_advisor_prompt(
     store: SQLiteStore,
     *,
     candidates: Sequence[Mapping[str, Any]],
-    pick_count: int,
+    pick_count: int | None,
     positions: list[dict[str, Any]],
 ) -> str:
     """Holdings context from `portfolio_snapshot` + `portfolio_correlation`.
 
     The prompt carries only supplied screener rows and holdings; every number
-    comes from local functions, never from the AI.
+    comes from local functions, never from the AI. A `None` pick count asks the
+    advisor to choose how many candidates the evidence supports. Each row also
+    carries its screener buy grade, so the advisor knows which candidates are
+    highlighted without losing the freedom to pick another one.
     """
     summary, _stale = portfolio_snapshot(store, include_history=False)
     symbols, weights = backtest_allocation(summary)
@@ -820,8 +892,9 @@ def _build_advisor_prompt(
         )
 
     correlation_factor = portfolio_correlation_factor(store, symbols, weights)
+    graded = [{**dict(row), "buy_tier": report.buy_tier(row)} for row in candidates]
     return report.advisor_report_prompt(
-        [dict(row) for row in candidates],
+        graded,
         pick_count,
         holdings,
         correlation_factor,

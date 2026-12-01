@@ -22,6 +22,14 @@ def _seed_row(store: SQLiteStore) -> None:
             "market_cap": 1_000_000_000.0,
             "price": 10.0,
             "pe_ratio": 12.0,
+            # Make the fixture a top-tier row so the tinted render path is exercised.
+            "lynch_upside_pct": 10.0,
+            "dcf_upside_pct": 10.0,
+            "hedge_fund_buys": 1,
+            "rating": "Buy",
+            "valuation_triangulation": "Strong Consensus",
+            "valuation_upside_capped_pct": 10.0,
+            "cyclical_peak_risk": 0,
         },
     )
 
@@ -36,6 +44,20 @@ def test_screener_heading_appears_only_as_the_tab_label() -> None:
     at = _app()
     assert "📊 Screener" in [tab.label for tab in at.tabs]
     assert not [md for md in at.markdown if "📊 Screener" in str(md.value)]
+
+
+def test_screener_renders_a_tinted_table_without_an_exception() -> None:
+    store = SQLiteStore()
+    _seed_row(store)
+    try:
+        at = AppTest.from_file("src/stonks/app.py", default_timeout=180)
+        at.session_state["active_filters"] = {}
+        at.run()
+        assert not at.exception
+        assert at.dataframe
+        assert any("Row tint" in str(caption.value) for caption in at.caption)
+    finally:
+        _drop_row(store)
 
 
 def test_ai_report_is_an_opt_in_expander() -> None:

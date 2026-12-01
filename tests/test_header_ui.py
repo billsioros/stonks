@@ -37,10 +37,17 @@ def test_page_icon_is_a_chart_emoji(monkeypatch: pytest.MonkeyPatch) -> None:
     assert calls[0]["page_icon"] == "📈"
 
 
-def test_masthead_uses_a_chart_emoji_instead_of_an_image() -> None:
+def test_masthead_uses_an_inline_svg_mark() -> None:
     at = _app()
     mark = next(
         str(md.value) for md in at.markdown if 'class="sk-mark"' in str(md.value)
     )
-    assert "📈" in mark
+    assert "<svg" in mark
+    assert 'class="sk-mark"' in mark
     assert "<img" not in mark
+
+
+def test_masthead_has_a_subtitle_under_the_separator() -> None:
+    at = _app()
+    html = " ".join(str(md.value) for md in at.markdown)
+    assert 'class="custom-subtitle"' in html

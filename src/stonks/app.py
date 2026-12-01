@@ -22,6 +22,7 @@ from stonks.backtest_view import (
     _SETTINGS_KEY,
     holdings_settings_from_summary,
     render_backtest_tab,
+    render_sidebar_backtests,
     run_configured_backtest,
 )
 from stonks.config import (
@@ -95,10 +96,10 @@ html, body, [class*="css"], .stMarkdown, .stText, p, span, li, label, div {
     background: transparent !important;
 }
 
+/* Let Streamlit's wide-mode spacing match the roomies dashboard; the only
+   override is the clearance the fixed footer needs. */
 .main .block-container {
-    padding-top: 1.5rem !important;
     padding-bottom: 3.5rem !important;
-    max-width: 100% !important;
 }
 
 /* Sidebar */
@@ -108,7 +109,6 @@ section[data-testid="stSidebar"] {
 }
 
 section[data-testid="stSidebar"] .block-container {
-    padding-top: 1rem !important;
     padding-bottom: 3.5rem !important;
 }
 
@@ -138,17 +138,11 @@ h2 { border-bottom: 1px solid var(--border-color); padding-bottom: 8px; }
     width: 56px;
     height: 56px;
     flex: none;
-    display: grid;
-    place-items: center;
-    border-radius: 14px;
-    overflow: hidden;
-    font-size: 2.6rem;
-    line-height: 1;
 }
 
 .sk-brand h1 {
     font-weight: 700;
-    font-size: clamp(2.2rem, 4vw, 3rem);
+    font-size: clamp(3rem, 5.5vw, 4rem);
     letter-spacing: -0.03em;
     line-height: 1;
     margin: 0 !important;
@@ -164,6 +158,14 @@ h2 { border-bottom: 1px solid var(--border-color); padding-bottom: 8px; }
     margin: 0;
     color: var(--text-secondary);
     font-size: 0.85rem;
+}
+
+.custom-subtitle {
+    font-size: 1.25rem;
+    color: #a1a1aa;
+    margin-bottom: 2.5rem;
+    letter-spacing: -0.01em;
+    font-weight: 400;
 }
 
 .sk-badges {
@@ -187,26 +189,20 @@ h2 { border-bottom: 1px solid var(--border-color); padding-bottom: 8px; }
 .sk-badge-fail { color: #ef4444; }
 .sk-badge-unknown { color: #94a3b8; }
 
-/* Sidebar section label, matching the masthead's quieter register */
-.sk-side-title {
-    font-size: 0.95rem;
-    font-weight: 600;
-    color: var(--text-primary);
-    padding: 0 0 0.9rem;
-}
-
-/* Screens and watchlist entries: roomies' card surface, sized for a sidebar */
+/* Screens and watchlist entries: flat rows, not nested cards, so the
+   sidebar reads like roomies' file-and-control column. */
 [class*="st-key-screen-"] {
-    background: var(--bg-card);
-    border: 1px solid var(--border-color);
-    border-radius: 12px;
-    padding: 0.85rem 0.9rem;
-    margin-bottom: 0.6rem;
-    transition: border-color 0.15s ease;
+    background: transparent;
+    border: none;
+    border-bottom: 1px solid var(--border-color);
+    border-radius: 0;
+    padding: 0.55rem 0;
+    margin-bottom: 0;
+    transition: background-color 0.15s ease;
 }
 
 [class*="st-key-screen-"]:hover {
-    border-color: var(--accent-border);
+    background: rgba(248, 250, 252, 0.03);
 }
 
 [class*="st-key-screen-"] .stButton > button {
@@ -215,11 +211,28 @@ h2 { border-bottom: 1px solid var(--border-color); padding-bottom: 8px; }
     padding: 0 0.5rem;
 }
 
-/* Sidebar cards are narrower than the main column: tighter padding, no
-   wrapping action buttons, and text that can shrink without overflowing. */
+/* Sidebar entries are narrower than the main column: keep the row flush
+   with the sidebar gutter and let its text shrink without overflowing. */
 [data-testid="stSidebar"] [class*="st-key-screen-"] {
-    padding: 0.55rem 0.65rem;
-    margin-bottom: 0.45rem;
+    padding: 0.45rem 0;
+}
+
+/* Sidebar expanders are section headings, not cards. */
+[data-testid="stSidebar"] [data-testid="stExpander"] details {
+    background: transparent;
+    border: none;
+    border-radius: 0;
+}
+
+[data-testid="stSidebar"] [data-testid="stExpander"] summary {
+    padding-left: 0;
+    padding-right: 0;
+    font-size: 1rem !important;
+}
+
+[data-testid="stSidebar"] [data-testid="stExpanderDetails"] {
+    padding-left: 0;
+    padding-right: 0;
 }
 
 [data-testid="stSidebar"] [class*="st-key-screen-"] [data-testid="stHorizontalBlock"] {
@@ -619,7 +632,6 @@ h2 { border-bottom: 1px solid var(--border-color); padding-bottom: 8px; }
     border: 1px solid var(--border-color);
     border-radius: 12px;
     overflow: hidden;
-    background: var(--bg-card);
 }
 
 /* Tabs: text only, underline marks active */
@@ -632,6 +644,9 @@ h2 { border-bottom: 1px solid var(--border-color); padding-bottom: 8px; }
     background: none;
     padding: 0.6rem 0;
     height: auto;
+    flex: 1 1 0;
+    justify-content: center;
+    min-width: 0;
     color: var(--text-secondary);
     font-weight: 500;
 }
@@ -910,6 +925,23 @@ def _format_display_frame(frame: pd.DataFrame) -> pd.DataFrame:
     return display
 
 
+# Green, blue and amber tints grade how many of the five buy signals line up.
+_SCREENER_TINTS: dict[int, str] = {
+    1: "rgba(16, 185, 129, 0.16)",
+    2: "rgba(56, 189, 248, 0.14)",
+    3: "rgba(245, 158, 11, 0.12)",
+}
+
+
+def _screener_buy_tier(row: dict[str, Any]) -> int:
+    """Grade a screener row by how many of the five buy signals agree.
+
+    The grades live in `report.buy_tier` so the advisor prompt and the table
+    tints cannot drift apart; 0 means no tint.
+    """
+    return report.buy_tier(row)
+
+
 def _prune_filters(filters: dict[str, Any]) -> dict[str, Any]:
     """Drop filter entries that cannot constrain anything."""
     pruned: dict[str, Any] = {}
@@ -1006,7 +1038,11 @@ def render_header(store: SQLiteStore) -> None:
         f"""
     <div class="sk-head">
         <div class="sk-brand">
-            <div class="sk-mark">📈</div>
+            <svg class="sk-mark" viewBox="0 0 56 56" fill="none" aria-hidden="true">
+                <path d="M8 48V8M8 48h40" stroke="#6366f1" stroke-width="3.5" stroke-linecap="round"/>
+                <path d="M16 37l9-9 7 6 12-13" stroke="#6366f1" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/>
+                <circle cx="44" cy="21" r="4" fill="#6366f1"/>
+            </svg>
             <h1>Stonks</h1>
         </div>
         <div class="sk-meta">
@@ -1014,6 +1050,10 @@ def render_header(store: SQLiteStore) -> None:
         </div>
     </div>
     """,
+        unsafe_allow_html=True,
+    )
+    st.markdown(
+        '<p class="custom-subtitle">Analyze stocks, trends, and opportunities.</p>',
         unsafe_allow_html=True,
     )
 
@@ -1067,12 +1107,10 @@ def render_sidebar_filters() -> dict[str, Any]:
     """Render the sidebar filter builder without requiring df."""
     with st.sidebar:
         # ── Section label ────────────────────────────────────────
-        st.markdown(
-            '<div class="sk-side-title">🧭 Screens</div>', unsafe_allow_html=True
-        )
+        st.subheader("Screeners")
 
-        # ── Popular Screens ──────────────────────────────────────
-        with st.expander("🌟 Popular Screens", expanded=False):
+        # ── Popular Screeners ────────────────────────────────────
+        with st.expander("Popular Screeners", expanded=False):
             for preset in POPULAR_SCREENS:
                 load, _ = _screen_card(
                     f"popular-{_slug(preset['name'])}",
@@ -1083,9 +1121,9 @@ def render_sidebar_filters() -> dict[str, Any]:
                     apply_screen_state(preset)
                     st.rerun()
 
-        # ── Saved Screens ────────────────────────────────────────
+        # ── Saved Screeners ──────────────────────────────────────
         store = get_store()
-        with st.expander("💾 Saved Screens", expanded=False):
+        with st.expander("Saved Screeners", expanded=False):
             for screen in store.list_screens():
                 load, delete = _screen_card(
                     f"saved-{_slug(screen['name'])}",
@@ -1298,8 +1336,11 @@ def _sync_time_text(raw: str | None) -> str:
 
 
 def _screener_table_height(row_count: int) -> int:
-    """Cap the table so page chrome stays visible in a normal viewport."""
-    return min(44 * row_count + 44, SCREENER_TABLE_MAX_HEIGHT)
+    """Cap the table so page chrome stays visible in a normal viewport.
+
+    Streamlit's grid uses 35px rows; the extra row leaves room for the header.
+    """
+    return min(35 * row_count + 35, SCREENER_TABLE_MAX_HEIGHT)
 
 
 def render_screener_table() -> None:
@@ -1412,13 +1453,6 @@ def render_screener_table() -> None:
 
     page_df = pd.DataFrame(page_rows)
 
-    # Rows in HedgeFollow's largest buys get the accent tint; the rest zebra-stripe
-    # so a wide sheet of numbers still reads row by row.
-    if "hedge_fund_buys" in page_df.columns:
-        hf_mask = page_df["hedge_fund_buys"].fillna(0).astype(int).eq(1)
-    else:
-        hf_mask = pd.Series(False, index=page_df.index)
-
     raw_symbols = [row.get("symbol") for row in page_rows]
 
     # Correlation is a per-page virtual column: never a SQL filter or a sort key.
@@ -1450,13 +1484,18 @@ def render_screener_table() -> None:
     display_df = page_df[visible_cols].rename(columns=rename_map)
 
     display_df = _format_display_frame(display_df)
+    row_count = len(display_df)
+    tint_colors = [
+        _SCREENER_TINTS.get(_screener_buy_tier(record))
+        for record in page_df.to_dict("records")
+    ]
+    if any(tint_colors):
 
-    def _row_style(row: pd.Series) -> list[str]:
-        if bool(hf_mask.loc[row.name]):
-            return ["background-color: rgba(99, 102, 241, 0.16)"] * len(row)
-        if row.name % 2:
-            return ["background-color: rgba(248, 250, 252, 0.03)"] * len(row)
-        return [""] * len(row)
+        def _tint_row(row: pd.Series) -> list[str]:
+            color = tint_colors[int(row.name)]
+            return [f"background-color: {color}" if color else ""] * len(row)
+
+        display_df = display_df.style.apply(_tint_row, axis=1)  # type: ignore[assignment]
 
     # The report speaks for the whole filtered universe, not just this page.
     report_rows, _, _ = store.get_stocks(
@@ -1476,14 +1515,18 @@ def render_screener_table() -> None:
         prompt=prompt,
     )
     selection = st.dataframe(
-        display_df.style.apply(_row_style, axis=1),
+        display_df,
         width="stretch",
         hide_index=True,
-        row_height=44,
-        height=_screener_table_height(len(display_df)),
+        height=_screener_table_height(row_count),
         on_select="rerun",
         selection_mode="single-row",
         key=_table_key("screener_table"),
+    )
+    st.caption(
+        "Row tint: :green[■ all five buy signals] · :blue[■ four] · "
+        ":orange[■ three] — Lynch, DCF, 13F whale, Buy rating and Strong "
+        "Consensus; cyclical peaks excluded."
     )
     selected_rows = getattr(getattr(selection, "selection", None), "rows", None) or []
     if selected_rows:
@@ -1682,7 +1725,6 @@ def render_watchlist_tab() -> None:
             display_wl,
             width="stretch",
             hide_index=True,
-            row_height=44,
             on_select="rerun",
             selection_mode="single-row",
             key=_table_key("watchlist_table"),
@@ -1746,24 +1788,63 @@ def render_portfolio_tab() -> None:
     symbols, weights = backtest_allocation(summary)
     factor = portfolio_correlation_factor(store, symbols, weights)
     eur_rate = summary.usd_per_eur
+
+    holding_count = len(summary.holdings)
+    holdings_delta = f"{holding_count} holding{'s' if holding_count != 1 else ''}"
+
+    daily_pct: float | None = None
+    if summary.daily_pnl_usd is not None and summary.total_value_usd:
+        prior_value = summary.total_value_usd - summary.daily_pnl_usd
+        if prior_value:
+            daily_pct = summary.daily_pnl_usd / prior_value * 100
+
+    if factor is None or _is_missing(factor):
+        correlation_delta = "no data"
+    elif factor >= HIGH_CORRELATION_THRESHOLD:
+        correlation_delta = "high"
+    elif factor >= _LOW_CORRELATION_THRESHOLD:
+        correlation_delta = "moderate"
+    else:
+        correlation_delta = "low"
+
     value_col, pnl_col, daily_col, cost_col, corr_col = st.columns(5)
-    value_col.metric("Total value (EUR)", _eur_money(summary.total_value_usd, eur_rate))
+    value_col.metric(
+        "Total value (EUR)",
+        _eur_money(summary.total_value_usd, eur_rate),
+        delta=holdings_delta,
+        delta_color="off",
+    )
     pnl_col.metric(
         "Unrealized P&L (EUR)",
         _signed_eur_money(summary.unrealized_pnl_usd, eur_rate),
         delta=(
             f"{summary.unrealized_pct:+.2f}%"
             if summary.unrealized_pct is not None
-            else None
+            else "no cost basis"
         ),
+        delta_color="normal" if summary.unrealized_pct is not None else "off",
     )
     daily_col.metric(
-        "Daily P&L (EUR)", _signed_eur_money(summary.daily_pnl_usd, eur_rate)
+        "Daily P&L (EUR)",
+        _signed_eur_money(summary.daily_pnl_usd, eur_rate),
+        delta=f"{daily_pct:+.2f}% today" if daily_pct is not None else "no quote",
+        delta_color="normal" if daily_pct is not None else "off",
     )
-    cost_col.metric("Cost basis (EUR)", _eur_money(summary.total_cost_usd, eur_rate))
+    cost_col.metric(
+        "Cost basis (EUR)",
+        _eur_money(summary.total_cost_usd, eur_rate),
+        delta=(
+            f"{summary.usd_per_eur:.4f} USD/EUR"
+            if summary.usd_per_eur is not None
+            else "no FX rate"
+        ),
+        delta_color="off",
+    )
     corr_col.metric(
         "Portfolio correlation",
         _correlation_value(factor),
+        delta=correlation_delta,
+        delta_color="off",
         help=(
             "Weighted average pairwise correlation of monthly returns; "
             "green < 0.40, orange 0.40–0.69, red ≥ 0.70. Higher means "
@@ -2230,6 +2311,7 @@ def main() -> None:
     render_notifications(store)
     render_header(store)
     render_sidebar_filters()
+    render_sidebar_backtests(store)
 
     sync_info = store.get_last_sync_info()
     render_pipeline_hud(sync_info)

@@ -100,6 +100,37 @@ def test_advisor_prompt_uses_only_supplied_universe_and_holdings():
     assert all(heading in prompt for heading in ADVISOR_HEADINGS)
 
 
+def test_advisor_prompt_lets_the_model_choose_the_pick_count():
+    prompt = advisor_report_prompt(
+        [{"symbol": "AAA", "price": 10}],
+        None,
+        [{"symbol": "HLD", "weight_pct": 60.0}],
+        None,
+    )
+
+    assert "AI-selected (1–10)" in prompt
+    assert "Choose the number of picks" in prompt
+    assert "do not pad the list" in prompt
+
+
+def test_advisor_prompt_marks_screener_highlights_and_allows_other_picks():
+    prompt = advisor_report_prompt(
+        [
+            {"symbol": "AAA", "price": 10, "buy_tier": 1},
+            {"symbol": "BBB", "price": 20, "buy_tier": 0},
+        ],
+        5,
+        [],
+        None,
+    )
+
+    assert "Screener highlight" in prompt
+    assert "Top pick (5/5 signals)" in prompt
+    assert "Not highlighted" in prompt
+    assert "Prefer highlighted candidates" in prompt
+    assert "may pick a non-highlighted candidate" in prompt
+
+
 def test_advisor_prompt_states_weight_units_and_bans_empty_citations():
     prompt = advisor_report_prompt(
         [{"symbol": "AAA", "price": 10}],

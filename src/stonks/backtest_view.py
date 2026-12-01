@@ -1,8 +1,8 @@
 """Streamlit view for the portfolio backtest tab.
 
 Runs :mod:`stonks.backtest` over the rows of an editable portfolio table and
-shows the result as the same flat cards the detail page uses. Portfolios can be
-saved, loaded and deleted like screener presets, and the tab opens with a
+shows the result as the same flat cards the detail page uses. Popular and saved
+backtests live in the sidebar beside the screen cards, and the tab opens with a
 default four-symbol portfolio. Portfolio Visualizer is linked rather than
 embedded: it has no public API, and the calculation here is the app's own so the
 numbers can be reproduced offline.
@@ -11,6 +11,7 @@ numbers can be reproduced offline.
 from __future__ import annotations
 
 import datetime as dt
+import re
 from collections.abc import Mapping, MutableMapping
 from typing import Any
 
@@ -49,7 +50,9 @@ _ALLOCATION_MODES = {"percent": "Percent", "amount": "Fixed amount"}
 __all__ = [
     "DEFAULT_BENCHMARKS",
     "DEFAULT_SYMBOLS",
+    "POPULAR_BACKTESTS",
     "PORTFOLIO_VISUALIZER_URL",
+    "current_backtest_settings",
     "default_settings",
     "format_allocation",
     "holdings_settings",
@@ -58,7 +61,9 @@ __all__ = [
     "parse_symbols",
     "parse_weights",
     "queue_backtest_settings",
+    "queue_saved_backtest_settings",
     "render_backtest_tab",
+    "render_sidebar_backtests",
     "run_configured_backtest",
 ]
 
@@ -196,6 +201,59 @@ def queue_backtest_settings(
         **dict(settings),
         "allocation_mode": "percent",
     }
+
+
+def queue_saved_backtest_settings(
+    settings: Mapping[str, Any],
+    session_state: MutableMapping[str, Any] | None = None,
+) -> None:
+    """Stage a saved backtest, keeping the allocation mode it was saved with."""
+    target = st.session_state if session_state is None else session_state
+    target[_PENDING_LOAD_KEY] = {**default_settings(), **dict(settings)}
+
+
+def current_backtest_settings(store: SQLiteStore) -> dict[str, Any]:
+    """Settings the backtest tab would use now, for saving from the sidebar."""
+    settings = st.session_state.get(_SETTINGS_KEY)
+    if isinstance(settings, Mapping):
+        return dict(settings)
+    return holdings_settings(store) or default_settings()
+
+
+POPULAR_BACKTESTS: tuple[dict[str, Any], ...] = (
+    {
+        "name": "Big Tech Growth",
+        "description": "NVDA · GOOGL · MSFT · QQQ at 25% each, vs VUAA",
+        "settings": {
+            **default_settings(),
+            "symbols": ["NVDA", "GOOGL", "MSFT", "QQQ"],
+            "weights": [25, 25, 25, 25],
+            "benchmark": "VUAA",
+        },
+    },
+    {
+        "name": "Balanced Growth",
+        "description": "VUAA 60% · GOOGL 20% · NVDA 20%, vs QQQ",
+        "settings": {
+            **default_settings(),
+            "symbols": ["VUAA", "GOOGL", "NVDA"],
+            "weights": [60, 20, 20],
+            "benchmark": "QQQ",
+        },
+    },
+    {
+        "name": "Steady Compounders",
+        "description": "Four-way split with monthly contributions, vs VUAA",
+        "settings": {
+            **default_settings(),
+            "symbols": ["VUAA", "GOOGL", "NVDA", "CROX"],
+            "weights": None,
+            "benchmark": "VUAA",
+            "contribution": 500.0,
+            "contribution_frequency": "monthly",
+        },
+    },
+)
 
 
 def _settings_from_widgets(
@@ -465,40 +523,82 @@ def _render_result(result: dict[str, Any]) -> None:
     st.link_button("Open in Portfolio Visualizer ↗", PORTFOLIO_VISUALIZER_URL)
 
 
-def _render_saved(store: SQLiteStore) -> None:
-    """Saved portfolios: load, delete, and save the last run's settings."""
-    with st.expander("💾 Saved Portfolios", expanded=False):
-        saved = store.list_backtests()
-        if not saved:
-            st.caption("No saved portfolios yet.")
-        for item in saved:
-            cols = st.columns([6, 1, 1])
-            with cols[0]:
-                st.markdown(f"**{item['name']}**")
-                st.caption(_describe_settings(item["settings"]))
-            with cols[1]:
-                if st.button("▶", key=f"load_bt_{item['name']}", help="Load"):
-                    st.session_state[_PENDING_LOAD_KEY] = item["settings"]
+def _slug(text: str) -> str:
+    """Turn a backtest name into a widget-key fragment."""
+    return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")
+
+
+def _backtest_card(
+    key: str,
+    title: str,
+    description: str | None,
+    *,
+    allow_delete: bool = False,
+) -> tuple[bool, bool]:
+    """One backtest card, shaped like the sidebar's screen cards."""
+    cols = st.columns([3, 1, 1])
+    with cols[0]:
+        st.markdown(f"**{title}**")
+        if description:
+            st.caption(description)
+    with cols[1]:
+        load = st.button("▶", key=f"load_bt_{key}", help="Load this backtest")
+    delete = False
+    if allow_delete:
+        with cols[2]:
+            delete = st.button("🗑", key=f"del_bt_{key}", help="Delete")
+    return load, delete
+
+
+def render_sidebar_backtests(store: SQLiteStore) -> None:
+    """Popular and saved backtests in the sidebar, mirroring screen cards."""
+    with st.sidebar:
+        st.divider()
+        st.subheader("Backtests")
+        with st.expander("Popular Backtests", expanded=False):
+            for preset in POPULAR_BACKTESTS:
+                load, _ = _backtest_card(
+                    f"popular-{_slug(preset['name'])}",
+                    preset["name"],
+                    preset["description"],
+                )
+                if load:
+                    queue_backtest_settings(preset["settings"])
+                    st.session_state["page"] = "backtest"
                     st.rerun()
-            with cols[2]:
-                if st.button("🗑", key=f"del_bt_{item['name']}", help="Delete"):
+
+        with st.expander("Saved Backtests", expanded=False):
+            saved = store.list_backtests()
+            if not saved:
+                st.caption("No saved backtests yet.")
+            for item in saved:
+                load, delete = _backtest_card(
+                    f"saved-{_slug(item['name'])}",
+                    item["name"],
+                    _describe_settings(item["settings"]),
+                    allow_delete=True,
+                )
+                if load:
+                    queue_saved_backtest_settings(item["settings"])
+                    st.session_state["page"] = "backtest"
+                    st.rerun()
+                if delete:
                     store.delete_backtest(item["name"])
                     st.rerun()
 
-        st.divider()
-        name = st.text_input(
-            "Portfolio name", key=_SAVE_NAME_KEY, placeholder="My Portfolio"
-        )
-        if st.button("💾 Save Current Settings", width="stretch"):
-            settings = st.session_state.get(_SETTINGS_KEY)
-            if not name.strip():
-                st.warning("Please enter a name.")
-            elif not settings:
-                st.warning("Run the backtest once, then save its settings.")
-            else:
-                store.save_backtest(name.strip(), settings)
-                st.toast(f"✅ Portfolio '{name.strip()}' saved!", icon="💾")
-                st.rerun()
+            st.divider()
+            name = st.text_input(
+                "Backtest name", key=_SAVE_NAME_KEY, placeholder="My Backtest"
+            )
+            if st.button(
+                "💾 Save Current Backtest", key="save_backtest_btn", width="stretch"
+            ):
+                if not name.strip():
+                    st.warning("Please enter a name.")
+                else:
+                    store.save_backtest(name.strip(), current_backtest_settings(store))
+                    st.toast(f"✅ Backtest '{name.strip()}' saved!", icon="💾")
+                    st.rerun()
 
 
 def _clear_symbol_editor_state() -> None:
@@ -662,7 +762,6 @@ def render_backtest_tab(store: SQLiteStore) -> None:
         settings["allocation_mode"] = "percent"
 
     st.markdown('<div class="bt-section">Setup</div>', unsafe_allow_html=True)
-    _render_saved(store)
 
     mode_options = list(_ALLOCATION_MODES)
     mode_labels = list(_ALLOCATION_MODES.values())
