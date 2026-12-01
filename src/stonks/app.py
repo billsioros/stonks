@@ -189,6 +189,14 @@ h2 { border-bottom: 1px solid var(--border-color); padding-bottom: 8px; }
 .sk-badge-fail { color: #ef4444; }
 .sk-badge-unknown { color: #94a3b8; }
 
+.sk-pipeline {
+    margin-top: 0.4rem;
+    color: var(--text-secondary);
+    font-size: 0.66rem;
+    letter-spacing: 0.02em;
+    opacity: 0.7;
+}
+
 /* Screens and watchlist entries: flat rows, not nested cards, so the
    sidebar reads like roomies' file-and-control column. */
 [class*="st-key-screen-"] {
@@ -1018,6 +1026,28 @@ def live_sync_state(
     return sanity.Badge("ok", "Live Sync", f"{detail}{next_text}")
 
 
+def _pipeline_summary(sync_info: dict[str, Any]) -> str:
+    """One quiet line of pipeline coverage stats for under the masthead badges."""
+    try:
+        last_run = float(sync_info["last_run"])
+        total = int(sync_info["total_symbols"])
+        success = int(sync_info["success_count"])
+        fundamentals = int(sync_info["fundamentals_count"])
+        failed = int(sync_info["failed_count"])
+    except (KeyError, TypeError, ValueError):
+        return ""
+    if total <= 0:
+        return ""
+    parts = [
+        f"{success / total * 100:.0f}% universe",
+        f"{fundamentals / total * 100:.0f}% fundamentals",
+        f"{success:,} local hits",
+        f"{failed} misses",
+        f"run {datetime.fromtimestamp(last_run).strftime('%H:%M')}",
+    ]
+    return " · ".join(parts)
+
+
 def render_header(store: SQLiteStore) -> None:
     """Render the masthead: brand on the left, evidence-backed badges on the right."""
     sync_info = store.get_last_sync_info()
@@ -1034,6 +1064,8 @@ def render_header(store: SQLiteStore) -> None:
         f"{_escape(badge.label)}</span>"
         for badge in badges
     )
+    summary = _pipeline_summary(sync_info)
+    pipeline = f'<div class="sk-pipeline">{_escape(summary)}</div>' if summary else ""
     st.markdown(
         f"""
     <div class="sk-head">
@@ -1047,6 +1079,7 @@ def render_header(store: SQLiteStore) -> None:
         </div>
         <div class="sk-meta">
             <div class="sk-badges">{pills}</div>
+            {pipeline}
         </div>
     </div>
     """,
@@ -1968,123 +2001,6 @@ def render_portfolio_tab() -> None:
 # ── Main App ─────────────────────────────────────────────────────────
 
 
-def render_pipeline_hud(sync_info: dict[str, Any]) -> None:
-    """Render a premium HUD showing data pipeline metrics."""
-    if not sync_info or not sync_info.get("last_run"):
-        return
-
-    last_dt = datetime.fromtimestamp(sync_info["last_run"]).strftime("%H:%M:%S")
-    success = sync_info["success_count"]
-    fundamentals = sync_info["fundamentals_count"]
-    failed = sync_info["failed_count"]
-    total = sync_info["total_symbols"]
-    completion = (success / max(1, total)) * 100
-    fundamentals_completion = (fundamentals / max(1, total)) * 100
-
-    st.markdown(
-        """
-        <style>
-        .hud-card {
-            background: #1e293b;
-            border: 1px solid rgba(255, 255, 255, 0.08);
-            border-radius: 12px;
-            padding: 1.5rem;
-            margin-bottom: 2rem;
-        }
-        .hud-header {
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            margin-bottom: 1rem;
-        }
-        .hud-title {
-            font-size: 0.9rem;
-            font-weight: 600;
-            color: #94a3b8;
-            text-transform: uppercase;
-            letter-spacing: 0.05em;
-        }
-        .hud-metrics {
-            display: flex;
-            gap: 2rem;
-            flex-wrap: wrap;
-        }
-        .metric-group {
-            display: flex;
-            flex-direction: column;
-        }
-        .metric-value {
-            font-size: 1.75rem;
-            font-weight: 700;
-            color: #f8fafc;
-            line-height: 1;
-            margin-bottom: 0.25rem;
-        }
-        .metric-label {
-            font-size: 0.75rem;
-            color: #64748b;
-        }
-        .progress-container {
-            width: 100%;
-            height: 6px;
-            background: rgba(255, 255, 255, 0.05);
-            border-radius: 3px;
-            margin-top: 1rem;
-            overflow: hidden;
-        }
-        .progress-bar {
-            height: 100%;
-            background: #6366f1;
-            border-radius: 3px;
-            transition: width 0.5s ease-in-out;
-        }
-        </style>
-        """,
-        unsafe_allow_html=True,
-    )
-
-    with st.container():
-        st.markdown(
-            f"""
-            <div class="hud-card">
-                <div class="hud-header">
-                    <div class="hud-title">📡 Data Pipeline HUD</div>
-                </div>
-                <div class="hud-metrics">
-                    <div class="metric-group">
-                        <div class="metric-value">{completion:.1f}%</div>
-                        <div class="metric-label">Universe Coverage</div>
-                    </div>
-                    <div class="metric-group">
-                        <div class="metric-value">{fundamentals_completion:.1f}%</div>
-                        <div class="metric-label">Fundamental Data</div>
-                    </div>
-                    <div class="metric-group">
-                        <div class="metric-value">{success:,}</div>
-                        <div class="metric-label">Local Hits</div>
-                    </div>
-                    <div class="metric-group">
-                        <div class="metric-value">{failed}</div>
-                        <div class="metric-label">Sync Misses</div>
-                    </div>
-                    <div class="metric-group">
-                        <div class="metric-value">{last_dt}</div>
-                        <div class="metric-label">Last Last Heartbeat</div>
-                    </div>
-                    <div class="metric-group">
-                        <div class="metric-value">{total:,}</div>
-                        <div class="metric-label">Universe</div>
-                    </div>
-                </div>
-                <div class="progress-container">
-                    <div class="progress-bar" style="width: {completion}%"></div>
-                </div>
-            </div>
-            """,
-            unsafe_allow_html=True,
-        )
-
-
 def _default_screen() -> dict[str, Any]:
     """Return the screen the app opens with (the sanity check's reference)."""
     return default_screen()
@@ -2313,8 +2229,6 @@ def main() -> None:
     render_sidebar_filters()
     render_sidebar_backtests(store)
 
-    sync_info = store.get_last_sync_info()
-    render_pipeline_hud(sync_info)
     render_sanity_banner(store)
 
     if st.session_state.get("page") == "detail" and st.session_state.get(
