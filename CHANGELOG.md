@@ -2,6 +2,14 @@
 
 <!-- version list -->
 
+## v2.13.1 (2026-12-01)
+
+### Bug Fixes
+
+- Sample GuruFocus checks from rows that carry a reference
+  ([`1e972ca`](https://github.com/billsioros/stonks/commit/1e972ca77636aac15e90aec1615763e3914b7720))
+
+
 ## v2.13.0 (2026-12-01)
 
 ### Bug Fixes
