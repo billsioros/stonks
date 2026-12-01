@@ -934,6 +934,50 @@ def _format_display_frame(frame: pd.DataFrame) -> pd.DataFrame:
     return display
 
 
+# Green, blue and amber tints grade how many of the five buy signals line up.
+_SCREENER_TINTS: dict[int, str] = {
+    1: "rgba(16, 185, 129, 0.16)",
+    2: "rgba(56, 189, 248, 0.14)",
+    3: "rgba(245, 158, 11, 0.12)",
+}
+
+
+def _reserve_number(value: object) -> float | None:
+    """A finite number from a raw screener cell, or None for missing/bad data."""
+    if _is_missing(value) or isinstance(value, bool):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return number if math.isfinite(number) else None
+
+
+def _screener_buy_tier(row: dict[str, Any]) -> int:
+    """Grade a screener row by how many of the five buy signals agree.
+
+    Tier 1 is all five: Lynch upside, DCF upside, a 13F whale buy, a Buy or
+    Strong Buy rating, and a Strong Consensus model agreement. Tiers 2 and 3
+    are four and three of those signals. A positive average model upside and
+    no cyclical-peak flag are required for any tint.
+    """
+    if _reserve_number(row.get("cyclical_peak_risk")) == 1:
+        return 0
+    average_upside = _reserve_number(row.get("valuation_upside_capped_pct"))
+    if average_upside is None or average_upside <= 0:
+        return 0
+
+    signals = (
+        (_reserve_number(row.get("lynch_upside_pct")) or 0) > 0,
+        (_reserve_number(row.get("dcf_upside_pct")) or 0) > 0,
+        _reserve_number(row.get("hedge_fund_buys")) == 1,
+        str(row.get("rating") or "").strip().lower() in {"buy", "strong buy"},
+        str(row.get("valuation_triangulation") or "").strip().lower()
+        == "strong consensus",
+    )
+    return {5: 1, 4: 2, 3: 3}.get(sum(signals), 0)
+
+
 def _prune_filters(filters: dict[str, Any]) -> dict[str, Any]:
     """Drop filter entries that cannot constrain anything."""
     pruned: dict[str, Any] = {}
@@ -1478,6 +1522,17 @@ def render_screener_table() -> None:
     display_df = page_df[visible_cols].rename(columns=rename_map)
 
     display_df = _format_display_frame(display_df)
+    tint_colors = [
+        _SCREENER_TINTS.get(_screener_buy_tier(record))
+        for record in page_df.to_dict("records")
+    ]
+    if any(tint_colors):
+
+        def _tint_row(row: pd.Series) -> list[str]:
+            color = tint_colors[int(row.name)]
+            return [f"background-color: {color}" if color else ""] * len(row)
+
+        display_df = display_df.style.apply(_tint_row, axis=1)  # type: ignore[assignment]
 
     # The report speaks for the whole filtered universe, not just this page.
     report_rows, _, _ = store.get_stocks(
@@ -1504,6 +1559,11 @@ def render_screener_table() -> None:
         on_select="rerun",
         selection_mode="single-row",
         key=_table_key("screener_table"),
+    )
+    st.caption(
+        "Row tint: :green[■ all five buy signals] · :blue[■ four] · "
+        ":orange[■ three] — Lynch, DCF, 13F whale, Buy rating and Strong "
+        "Consensus; cyclical peaks excluded."
     )
     selected_rows = getattr(getattr(selection, "selection", None), "rows", None) or []
     if selected_rows:

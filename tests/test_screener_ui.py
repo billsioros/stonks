@@ -54,6 +54,42 @@ def test_cyclical_risk_flag_renders_a_badge() -> None:
     assert app._fmt_cyclical_risk(1) == "⚠️ Peak"
 
 
+def _buy_row(**overrides):
+    row = {
+        "lynch_upside_pct": 10.0,
+        "dcf_upside_pct": 10.0,
+        "hedge_fund_buys": 1,
+        "rating": "Buy",
+        "valuation_triangulation": "Strong Consensus",
+        "valuation_upside_capped_pct": 10.0,
+        "cyclical_peak_risk": 0,
+    }
+    row.update(overrides)
+    return row
+
+
+def test_screener_buy_tier_grades_the_five_signals() -> None:
+    assert app._screener_buy_tier(_buy_row()) == 1
+    assert app._screener_buy_tier(_buy_row(rating="Hold")) == 2
+    assert app._screener_buy_tier(_buy_row(rating="Hold", hedge_fund_buys=0)) == 3
+    assert (
+        app._screener_buy_tier(
+            _buy_row(rating="Hold", hedge_fund_buys=0, lynch_upside_pct=-1)
+        )
+        == 0
+    )
+
+
+def test_screener_buy_tier_excludes_cyclical_peaks_and_negative_upside() -> None:
+    assert app._screener_buy_tier(_buy_row(cyclical_peak_risk=1)) == 0
+    assert app._screener_buy_tier(_buy_row(valuation_upside_capped_pct=-2)) == 0
+
+
+def test_screener_tints_are_distinct_quality_grades() -> None:
+    assert set(app._SCREENER_TINTS) == {1, 2, 3}
+    assert len(set(app._SCREENER_TINTS.values())) == 3
+
+
 def test_column_guide_explains_the_visible_columns() -> None:
     guide = app._column_guide_markdown(["pe_ratio", "hedge_fund_buys"])
     assert "**P/E**" in guide

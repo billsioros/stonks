@@ -54,12 +54,13 @@ def _advisor_reply(picks: list[dict]) -> str:
     return json.dumps({"summary": summary, "picks": picks})
 
 
-def _stored_state(picks, *, pick_count=5) -> dict:
+def _stored_state(picks, *, pick_count=5, auto_pick_count=False) -> dict:
     return {
         "report": AdvisorReport("## Summary\nAll six headings follow.", tuple(picks)),
         "raw": "raw reply",
         "prompt": "prompt with candidate rows",
         "pick_count": pick_count,
+        "auto_pick_count": auto_pick_count,
         "fingerprint": universe_fingerprint({}, ""),
         "shortfall": 0,
     }
@@ -107,17 +108,77 @@ def test_advisor_report_is_rendered_before_generate_controls(tmp_path, monkeypat
     assert labels.index("🧠 AI report") < labels.index("✨ Generate recommendations")
 
 
-def test_pick_count_is_rendered_before_ai_report(tmp_path, monkeypatch):
+def test_auto_pick_toggle_is_rendered_before_ai_report(tmp_path, monkeypatch):
     store = SQLiteStore(db_path=tmp_path / "adv.db")
     store.replace_stocks([_stock("HLD", 100.0), _stock("AAA", 50.0)])
     store.add_position("HLD", 1, 100.0)
     at = _app_with_db(tmp_path / "adv.db", monkeypatch)
     at.session_state["advisor-llm-report"] = _stored_state(
-        [AdvisorPick("AAA", 20.0, "Growth")]
+        [AdvisorPick("AAA", 20.0, "Growth")], auto_pick_count=True
     )
     at.run()
     labels = _advisor_labels(at)
-    assert labels.index("How many picks?") < labels.index("🧠 AI report")
+    assert labels.index("Let AI choose the number of picks") < labels.index(
+        "🧠 AI report"
+    )
+    assert "How many picks?" not in labels
+
+
+def test_auto_pick_toggle_is_on_by_default(tmp_path, monkeypatch):
+    store = SQLiteStore(db_path=tmp_path / "adv.db")
+    store.replace_stocks([_stock("AAA", 50.0)])
+    at = _app_with_db(tmp_path / "adv.db", monkeypatch)
+    toggle = next(
+        item for item in at.toggle if item.label == "Let AI choose the number of picks"
+    )
+    assert toggle.value is True
+    assert not any(item.label == "How many picks?" for item in at.number_input)
+
+
+def test_fixed_pick_count_shows_the_number_input(tmp_path, monkeypatch):
+    store = SQLiteStore(db_path=tmp_path / "adv.db")
+    store.replace_stocks([_stock("AAA", 50.0)])
+    at = _app_with_db(tmp_path / "adv.db", monkeypatch)
+    at.session_state["advisor_auto_pick_count"] = False
+    at.run()
+
+    toggle = next(
+        item for item in at.toggle if item.label == "Let AI choose the number of picks"
+    )
+    assert toggle.value is False
+    count = next(item for item in at.number_input if item.label == "How many picks?")
+    assert count.value == 5
+
+
+def test_auto_pick_count_stores_the_ai_selected_total(tmp_path, monkeypatch):
+    from stonks import report_view
+
+    monkeypatch.setattr(
+        report_view,
+        "request_advisor_report",
+        lambda *args, **kwargs: _advisor_reply(
+            [
+                {"symbol": "AAA", "weight": 25.0, "reason": "Growth"},
+                {"symbol": "BBB", "weight": 25.0, "reason": "Value"},
+            ]
+        ),
+    )
+    db_path = tmp_path / "adv.db"
+    store = SQLiteStore(db_path=db_path)
+    store.replace_stocks([_stock("AAA"), _stock("BBB")])
+    at = _app_with_db(db_path, monkeypatch)
+    next(
+        button for button in at.button if button.label == "✨ Generate recommendations"
+    ).click().run()
+
+    assert not at.exception, at.exception
+    state = at.session_state["advisor-llm-report"]
+    assert state["auto_pick_count"] is True
+    assert state["pick_count"] == 2
+    assert state["shortfall"] == 0
+    assert "AI-selected (1–10)" in state["prompt"]
+    assert "Choose the number of picks" in state["prompt"]
+    assert not any("stale" in str(w.value).lower() for w in at.warning)
 
 
 def test_advisor_tab_comes_after_backtest(tmp_path, monkeypatch):
@@ -259,6 +320,7 @@ def test_generate_malformed_reply_shows_parse_error_and_raw(tmp_path, monkeypatc
         report_view, "request_advisor_report", lambda *a, **k: "NOT JSON"
     )
     at = _app_with_db(db_path, monkeypatch)
+    at.session_state["advisor_auto_pick_count"] = False
     at.session_state["advisor_pick_count"] = 3
     next(
         button for button in at.button if button.label == "✨ Generate recommendations"
@@ -282,6 +344,7 @@ def test_generate_empty_reply_shows_clear_provider_error(tmp_path, monkeypatch):
     store.replace_stocks([_stock("AAA"), _stock("BBB"), _stock("CCC")])
     monkeypatch.setattr(report_view, "request_advisor_report", lambda *a, **k: "")
     at = _app_with_db(db_path, monkeypatch)
+    at.session_state["advisor_auto_pick_count"] = False
     at.session_state["advisor_pick_count"] = 3
     next(
         button for button in at.button if button.label == "✨ Generate recommendations"
@@ -348,6 +411,7 @@ def test_pick_count_change_marks_stale_disables_handoff_and_keeps_picks(
     )
     store.add_position("HLD", 1, 100.0)
     at = _app_with_db(db_path, monkeypatch)
+    at.session_state["advisor_auto_pick_count"] = False
     at.session_state["advisor-llm-report"] = _stored_state(
         [
             AdvisorPick("AAA", 10.0, "a"),
@@ -378,6 +442,7 @@ def test_sort_change_alone_does_not_mark_results_stale(tmp_path, monkeypatch):
     store.replace_stocks([_stock("HLD", 100.0), _stock("AAA", 50.0)])
     store.add_position("HLD", 1, 100.0)
     at = _app_with_db(db_path, monkeypatch)
+    at.session_state["advisor_auto_pick_count"] = False
     at.session_state["advisor-llm-report"] = _stored_state(
         [AdvisorPick("AAA", 20.0, "a")]
     )
@@ -424,6 +489,7 @@ def test_pasted_advisor_reply_drives_table_and_handoff_without_provider(
     store.replace_stocks([_stock("HLD", 100.0), _stock("AAA", 50.0)])
     store.add_position("HLD", 1, 100.0)
     at = _app_with_db(db_path, monkeypatch)
+    at.session_state["advisor_auto_pick_count"] = False
 
     next(toggle for toggle in at.toggle if "Debug" in toggle.label).set_value(
         True
@@ -470,6 +536,7 @@ def test_pasted_malformed_reply_shows_clear_parse_error(tmp_path, monkeypatch):
     db_path = tmp_path / "adv.db"
     SQLiteStore(db_path=db_path).replace_stocks([_stock("AAA")])
     at = _app_with_db(db_path, monkeypatch)
+    at.session_state["advisor_auto_pick_count"] = False
 
     paste = next(
         area for area in at.text_area if area.label == "Paste advisor response"
@@ -528,6 +595,7 @@ def test_generate_refresh_does_not_show_stale_warning(tmp_path, monkeypatch):
     store = SQLiteStore(db_path=db_path)
     store.replace_stocks([_stock("AAA"), _stock("BBB")])
     at = _app_with_db(db_path, monkeypatch)
+    at.session_state["advisor_auto_pick_count"] = False
     at.session_state["advisor_pick_count"] = 2
     at.session_state["advisor-llm-report"] = _stored_state(
         [AdvisorPick("AAA", 20.0, "a")], pick_count=5

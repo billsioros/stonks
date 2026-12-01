@@ -547,16 +547,18 @@ def screener_report_prompt(
 
 def advisor_report_prompt(
     rows: Sequence[Mapping[str, Any]],
-    pick_count: int,
+    pick_count: int | None,
     holdings: Sequence[Mapping[str, Any]],
     correlation_factor: float | None,
 ) -> str:
     """The candidate universe, requested picks and holdings as prompt tables.
 
-    Only the supplied candidate rows and holdings reach the prompt, so the
-    advisor cannot rank a symbol the user never supplied. A missing screener
-    field is named rather than guessed, and the correlation factor is passed
-    through verbatim -- including `None` -- so the advisor cannot invent one.
+    A `None` pick count lets the advisor choose between 1 and 10 picks from the
+    evidence instead of filling a fixed target. Only the supplied candidate rows
+    and holdings reach the prompt, so the advisor cannot rank a symbol the user
+    never supplied. A missing screener field is named rather than guessed, and
+    the correlation factor is passed through verbatim -- including `None` -- so
+    the advisor cannot invent one.
     """
     candidate_rows = list(rows)
     prompt_rows = candidate_rows[:ADVISOR_PROMPT_MAX_CANDIDATES]
@@ -569,7 +571,10 @@ def advisor_report_prompt(
     request = _md_table(
         ["Metric", "Value"],
         [
-            ("Requested picks", str(pick_count)),
+            (
+                "Requested picks",
+                "AI-selected (1–10)" if pick_count is None else str(pick_count),
+            ),
             ("Candidate rows", str(len(candidate_rows))),
             ("Candidate rows shown", str(len(prompt_rows))),
             ("Candidate rows omitted", str(omitted)),
@@ -607,6 +612,12 @@ def advisor_report_prompt(
             for holding in holdings
         ],
     )
+    count_instruction = (
+        "Choose the number of picks the evidence supports, between 1 and 10; "
+        "do not pad the list to a target count. "
+        if pick_count is None
+        else ""
+    )
     instruction = (
         "Return ONLY one JSON object with exactly two keys: `summary` (a "
         "markdown string) and `picks` (an array of objects with `symbol`, "
@@ -616,7 +627,8 @@ def advisor_report_prompt(
         "below; do not introduce any other symbol. The candidates below are a "
         "bounded subset of the current screen; "
         f"{omitted} supplied rows were omitted to keep the prompt within the "
-        "model limit. Cite every figure with its source row and field.\n\n"
+        f"model limit. {count_instruction}Cite every figure with its source row "
+        "and field.\n\n"
     )
     data = "\n\n".join(
         [
