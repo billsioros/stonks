@@ -188,6 +188,31 @@ def test_gurufocus_lynch_check_compares_the_published_reference(tmp_path) -> Non
     assert "GF1" in result.detail
 
 
+def test_gurufocus_check_samples_rows_that_carry_the_reference(tmp_path) -> None:
+    """References live on the default-screen rows, not the largest companies."""
+    store = SQLiteStore(db_path=tmp_path / "test.db")
+    rows = [
+        {"symbol": f"BIG{index}", "market_cap": 1e12 - index} for index in range(60)
+    ]
+    rows.extend(
+        {
+            "symbol": f"SMALL{index}",
+            "market_cap": 1000.0 - index,
+            "price": 20.0,
+            "lynch_fair_value": 30.0,
+            "lynch_upside_pct": upside_pct(30.0, 20.0),
+            "guru_lynch_fair_value": 30.0,
+        }
+        for index in range(3)
+    )
+    store.replace_stocks(rows)
+
+    result = sanity.check_gurufocus_lynch(store)
+
+    assert result.ok is True
+    assert "3 rows match" in result.detail
+
+
 def test_gurufocus_check_without_published_reference_is_unverifiable(tmp_path) -> None:
     store = SQLiteStore(db_path=tmp_path / "test.db")
     store.replace_stocks(

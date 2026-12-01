@@ -977,6 +977,7 @@ class SQLiteStore:
             "short_pct",
             "pt_upside_pct",
             *VALUATION_COLUMNS,
+            *GURU_REFERENCE_COLUMNS,
             *FLAG_COLUMNS,
         }
         # "symbol" is not an enum column, but callers legitimately need to

@@ -291,8 +291,12 @@ def _check_gurufocus_reference(
     persistence regressions without depending on a live scrape at check time.
     """
     platform = "GuruFocus"
+    # References are only published for the default-screen rows, which are not
+    # the largest companies. Sampling by market cap skipped most of them and
+    # could find none at all, reporting a divergence that did not exist. Sort
+    # on the reference column instead: NULLS LAST puts every checkable row first.
     rows, _, _ = store.get_stocks(
-        sort_column="market_cap", sort_ascending=False, page_size=sample_size
+        sort_column=reference_column, sort_ascending=False, page_size=sample_size
     )
     checked = 0
     broken: list[str] = []
