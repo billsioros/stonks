@@ -553,10 +553,9 @@ def _backtest_card(
 def render_sidebar_backtests(store: SQLiteStore) -> None:
     """Popular and saved backtests in the sidebar, mirroring screen cards."""
     with st.sidebar:
-        st.markdown(
-            '<div class="sk-side-title">🧪 Backtests</div>', unsafe_allow_html=True
-        )
-        with st.expander("🌟 Popular Backtests", expanded=False):
+        st.divider()
+        st.subheader("Backtests")
+        with st.expander("Popular Backtests", expanded=False):
             for preset in POPULAR_BACKTESTS:
                 load, _ = _backtest_card(
                     f"popular-{_slug(preset['name'])}",
@@ -568,7 +567,7 @@ def render_sidebar_backtests(store: SQLiteStore) -> None:
                     st.session_state["page"] = "backtest"
                     st.rerun()
 
-        with st.expander("💾 Saved Backtests", expanded=False):
+        with st.expander("Saved Backtests", expanded=False):
             saved = store.list_backtests()
             if not saved:
                 st.caption("No saved backtests yet.")

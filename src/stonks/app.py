@@ -189,16 +189,6 @@ h2 { border-bottom: 1px solid var(--border-color); padding-bottom: 8px; }
 .sk-badge-fail { color: #ef4444; }
 .sk-badge-unknown { color: #94a3b8; }
 
-/* Sidebar section label, matching roomies' plain subheader register */
-.sk-side-title {
-    font-size: 1.125rem;
-    font-weight: 600;
-    color: var(--text-primary);
-    padding: 0.75rem 0 1rem;
-    margin: 0;
-    line-height: 1.6;
-}
-
 /* Screens and watchlist entries: flat rows, not nested cards, so the
    sidebar reads like roomies' file-and-control column. */
 [class*="st-key-screen-"] {
@@ -1117,12 +1107,10 @@ def render_sidebar_filters() -> dict[str, Any]:
     """Render the sidebar filter builder without requiring df."""
     with st.sidebar:
         # ── Section label ────────────────────────────────────────
-        st.markdown(
-            '<div class="sk-side-title">🧭 Screeners</div>', unsafe_allow_html=True
-        )
+        st.subheader("Screeners")
 
         # ── Popular Screeners ────────────────────────────────────
-        with st.expander("🌟 Popular Screeners", expanded=False):
+        with st.expander("Popular Screeners", expanded=False):
             for preset in POPULAR_SCREENS:
                 load, _ = _screen_card(
                     f"popular-{_slug(preset['name'])}",
@@ -1135,7 +1123,7 @@ def render_sidebar_filters() -> dict[str, Any]:
 
         # ── Saved Screeners ──────────────────────────────────────
         store = get_store()
-        with st.expander("💾 Saved Screeners", expanded=False):
+        with st.expander("Saved Screeners", expanded=False):
             for screen in store.list_screens():
                 load, delete = _screen_card(
                     f"saved-{_slug(screen['name'])}",
