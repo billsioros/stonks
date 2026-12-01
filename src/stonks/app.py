@@ -1522,6 +1522,7 @@ def render_screener_table() -> None:
     display_df = page_df[visible_cols].rename(columns=rename_map)
 
     display_df = _format_display_frame(display_df)
+    row_count = len(display_df)
     tint_colors = [
         _SCREENER_TINTS.get(_screener_buy_tier(record))
         for record in page_df.to_dict("records")
@@ -1555,7 +1556,7 @@ def render_screener_table() -> None:
         display_df,
         width="stretch",
         hide_index=True,
-        height=_screener_table_height(len(display_df)),
+        height=_screener_table_height(row_count),
         on_select="rerun",
         selection_mode="single-row",
         key=_table_key("screener_table"),
