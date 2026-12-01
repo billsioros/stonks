@@ -446,7 +446,9 @@ class SQLiteStore:
                      settings=excluded.settings,
                      updated_at=excluded.updated_at
                 """,
-                (name, json.dumps(settings), now, now),
+                # Backtest settings carry dates; store them as ISO strings,
+                # which `backtest_view` parses back into dates on load.
+                (name, json.dumps(settings, default=str), now, now),
             )
             conn.commit()
 

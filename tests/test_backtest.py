@@ -18,6 +18,7 @@ from stonks.backtest_view import (
     parse_portfolio,
     parse_symbols,
     parse_weights,
+    queue_saved_backtest_settings,
 )
 from stonks.store import SQLiteStore
 
@@ -250,6 +251,28 @@ def test_saved_backtests_round_trip(tmp_path) -> None:
 
     store.delete_backtest("Main")
     assert store.list_backtests() == []
+
+
+def test_saved_backtests_serialize_dates(tmp_path) -> None:
+    store = SQLiteStore(db_path=tmp_path / "test.db")
+    settings = {**default_settings(), "start": dt.date(2020, 1, 1)}
+
+    store.save_backtest("Dated", settings)
+
+    saved = store.list_backtests()[0]["settings"]
+    assert saved["start"] == "2020-01-01"
+
+
+def test_queue_saved_backtest_settings_keeps_the_saved_allocation_mode() -> None:
+    state: dict = {}
+    queue_saved_backtest_settings(
+        {"symbols": ["AAA"], "allocation_mode": "amount"}, state
+    )
+
+    pending = state["backtest_pending_load"]
+    assert pending["symbols"] == ["AAA"]
+    assert pending["allocation_mode"] == "amount"
+    assert pending["rebalance"] == "annual"
 
 
 def test_contributions_buy_at_month_zero_and_accumulate() -> None:

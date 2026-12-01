@@ -864,7 +864,9 @@ def _build_advisor_prompt(
 
     The prompt carries only supplied screener rows and holdings; every number
     comes from local functions, never from the AI. A `None` pick count asks the
-    advisor to choose how many candidates the evidence supports.
+    advisor to choose how many candidates the evidence supports. Each row also
+    carries its screener buy grade, so the advisor knows which candidates are
+    highlighted without losing the freedom to pick another one.
     """
     summary, _stale = portfolio_snapshot(store, include_history=False)
     symbols, weights = backtest_allocation(summary)
@@ -890,8 +892,9 @@ def _build_advisor_prompt(
         )
 
     correlation_factor = portfolio_correlation_factor(store, symbols, weights)
+    graded = [{**dict(row), "buy_tier": report.buy_tier(row)} for row in candidates]
     return report.advisor_report_prompt(
-        [dict(row) for row in candidates],
+        graded,
         pick_count,
         holdings,
         correlation_factor,

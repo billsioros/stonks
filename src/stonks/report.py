@@ -32,6 +32,7 @@ __all__ = [
     "ADVISOR_PROMPT_MAX_CANDIDATES",
     "ADVISOR_SECTIONS",
     "ADVISOR_SYSTEM_INSTRUCTION",
+    "BUY_TIER_LABELS",
     "REPORT_MODEL",
     "SYMBOL_MAX_TOKENS",
     "SYMBOL_SYSTEM_INSTRUCTION",
@@ -39,6 +40,7 @@ __all__ = [
     "AdvisorPick",
     "AdvisorReport",
     "advisor_report_prompt",
+    "buy_tier",
     "dossier_block",
     "explain_error",
     "parse_advisor_reply",
@@ -300,6 +302,45 @@ def _number(value: Any) -> float | None:
     except (TypeError, ValueError):
         return None
     return number if math.isfinite(number) else None
+
+
+# Green, blue and amber tiers in the screener table, strongest first. The
+# advisor prompt uses the same grades so its hint cannot drift from the table.
+BUY_TIER_LABELS: dict[int, str] = {
+    1: "Top pick (5/5 signals)",
+    2: "Strong (4/5 signals)",
+    3: "Watch (3/5 signals)",
+}
+
+
+def buy_tier(row: Mapping[str, Any]) -> int:
+    """Grade a screener row by how many of the five buy signals agree.
+
+    Tier 1 is all five: Lynch upside, DCF upside, a 13F whale buy, a Buy or
+    Strong Buy rating, and a Strong Consensus model agreement. Tiers 2 and 3
+    are four and three of those signals. A positive average model upside and
+    no cyclical-peak flag are required for any tier.
+    """
+    if _number(row.get("cyclical_peak_risk")) == 1:
+        return 0
+    average_upside = _number(row.get("valuation_upside_capped_pct"))
+    if average_upside is None or average_upside <= 0:
+        return 0
+
+    signals = (
+        (_number(row.get("lynch_upside_pct")) or 0) > 0,
+        (_number(row.get("dcf_upside_pct")) or 0) > 0,
+        _number(row.get("hedge_fund_buys")) == 1,
+        str(row.get("rating") or "").strip().lower() in {"buy", "strong buy"},
+        str(row.get("valuation_triangulation") or "").strip().lower()
+        == "strong consensus",
+    )
+    return {5: 1, 4: 2, 3: 3}.get(sum(signals), 0)
+
+
+def _tier_text(value: Any) -> str:
+    """Highlight label for a graded row, naming an ungraded row explicitly."""
+    return BUY_TIER_LABELS.get(int(_number(value) or 0), "Not highlighted")
 
 
 def parse_advisor_reply(text: str, allowed_symbols: Collection[str]) -> AdvisorReport:
@@ -585,11 +626,20 @@ def advisor_report_prompt(
             ),
         ],
     )
+    # Highlight grades come from `buy_tier` on the supplied rows, so the
+    # advisor sees exactly the tint the screener table shows.
+    highlighted = any("buy_tier" in row for row in prompt_rows)
+    headers = (
+        ["Symbol", "Screener highlight", *[label for _, label in fields]]
+        if highlighted
+        else ["Symbol", *[label for _, label in fields]]
+    )
     candidates = _md_table(
-        ["Symbol", *[label for _, label in fields]],
+        headers,
         [
             (
                 str(row.get("symbol") or "-"),
+                *([_tier_text(row.get("buy_tier"))] if highlighted else []),
                 *[
                     _whale_text(row.get(key))
                     if key == "hedge_fund_buys"
@@ -618,6 +668,14 @@ def advisor_report_prompt(
         if pick_count is None
         else ""
     )
+    highlight_instruction = (
+        "Rows marked `Top pick`, `Strong` or `Watch` are the screener's graded "
+        "buy signals, strongest first. Prefer highlighted candidates, but you "
+        "may pick a non-highlighted candidate when the evidence supports it; "
+        "say why in that pick's reason. "
+        if highlighted
+        else ""
+    )
     instruction = (
         "Return ONLY one JSON object with exactly two keys: `summary` (a "
         "markdown string) and `picks` (an array of objects with `symbol`, "
@@ -627,8 +685,8 @@ def advisor_report_prompt(
         "below; do not introduce any other symbol. The candidates below are a "
         "bounded subset of the current screen; "
         f"{omitted} supplied rows were omitted to keep the prompt within the "
-        f"model limit. {count_instruction}Cite every figure with its source row "
-        "and field.\n\n"
+        f"model limit. {count_instruction}{highlight_instruction}Cite every "
+        "figure with its source row and field.\n\n"
     )
     data = "\n\n".join(
         [

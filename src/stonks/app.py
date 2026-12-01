@@ -22,6 +22,7 @@ from stonks.backtest_view import (
     _SETTINGS_KEY,
     holdings_settings_from_summary,
     render_backtest_tab,
+    render_sidebar_backtests,
     run_configured_backtest,
 )
 from stonks.config import (
@@ -942,40 +943,13 @@ _SCREENER_TINTS: dict[int, str] = {
 }
 
 
-def _reserve_number(value: object) -> float | None:
-    """A finite number from a raw screener cell, or None for missing/bad data."""
-    if _is_missing(value) or isinstance(value, bool):
-        return None
-    try:
-        number = float(value)
-    except (TypeError, ValueError):
-        return None
-    return number if math.isfinite(number) else None
-
-
 def _screener_buy_tier(row: dict[str, Any]) -> int:
     """Grade a screener row by how many of the five buy signals agree.
 
-    Tier 1 is all five: Lynch upside, DCF upside, a 13F whale buy, a Buy or
-    Strong Buy rating, and a Strong Consensus model agreement. Tiers 2 and 3
-    are four and three of those signals. A positive average model upside and
-    no cyclical-peak flag are required for any tint.
+    The grades live in `report.buy_tier` so the advisor prompt and the table
+    tints cannot drift apart; 0 means no tint.
     """
-    if _reserve_number(row.get("cyclical_peak_risk")) == 1:
-        return 0
-    average_upside = _reserve_number(row.get("valuation_upside_capped_pct"))
-    if average_upside is None or average_upside <= 0:
-        return 0
-
-    signals = (
-        (_reserve_number(row.get("lynch_upside_pct")) or 0) > 0,
-        (_reserve_number(row.get("dcf_upside_pct")) or 0) > 0,
-        _reserve_number(row.get("hedge_fund_buys")) == 1,
-        str(row.get("rating") or "").strip().lower() in {"buy", "strong buy"},
-        str(row.get("valuation_triangulation") or "").strip().lower()
-        == "strong consensus",
-    )
-    return {5: 1, 4: 2, 3: 3}.get(sum(signals), 0)
+    return report.buy_tier(row)
 
 
 def _prune_filters(filters: dict[str, Any]) -> dict[str, Any]:
@@ -1144,11 +1118,11 @@ def render_sidebar_filters() -> dict[str, Any]:
     with st.sidebar:
         # ── Section label ────────────────────────────────────────
         st.markdown(
-            '<div class="sk-side-title">🧭 Screens</div>', unsafe_allow_html=True
+            '<div class="sk-side-title">🧭 Screeners</div>', unsafe_allow_html=True
         )
 
-        # ── Popular Screens ──────────────────────────────────────
-        with st.expander("🌟 Popular Screens", expanded=False):
+        # ── Popular Screeners ────────────────────────────────────
+        with st.expander("🌟 Popular Screeners", expanded=False):
             for preset in POPULAR_SCREENS:
                 load, _ = _screen_card(
                     f"popular-{_slug(preset['name'])}",
@@ -1159,9 +1133,9 @@ def render_sidebar_filters() -> dict[str, Any]:
                     apply_screen_state(preset)
                     st.rerun()
 
-        # ── Saved Screens ────────────────────────────────────────
+        # ── Saved Screeners ──────────────────────────────────────
         store = get_store()
-        with st.expander("💾 Saved Screens", expanded=False):
+        with st.expander("💾 Saved Screeners", expanded=False):
             for screen in store.list_screens():
                 load, delete = _screen_card(
                     f"saved-{_slug(screen['name'])}",
@@ -2349,6 +2323,7 @@ def main() -> None:
     render_notifications(store)
     render_header(store)
     render_sidebar_filters()
+    render_sidebar_backtests(store)
 
     sync_info = store.get_last_sync_info()
     render_pipeline_hud(sync_info)
