@@ -89,8 +89,8 @@ def test_screener_defaults_to_a_viewport_sized_page() -> None:
 
 
 def test_screener_table_height_never_exceeds_the_viewport_cap() -> None:
-    assert app._screener_table_height(5) == 264
-    assert app._screener_table_height(10) == config.SCREENER_TABLE_MAX_HEIGHT
+    assert app._screener_table_height(5) == 210
+    assert app._screener_table_height(10) == 385
     assert app._screener_table_height(100) == config.SCREENER_TABLE_MAX_HEIGHT
 
 
@@ -99,10 +99,12 @@ def test_popular_and_saved_screen_cards_share_one_compact_grid() -> None:
     assert app._screen_column_ratios(True) == [3, 1, 1]
 
 
-def test_sidebar_screen_cards_get_narrow_width_styling() -> None:
+def test_sidebar_screen_rows_are_flattened_into_the_gutter() -> None:
     at = _app()
     css = _app_css(at)
     assert '[data-testid="stSidebar"] [class*="st-key-screen-"]' in css
+    assert "border-bottom: 1px solid var(--border-color)" in css
+    assert '[data-testid="stSidebar"] [data-testid="stExpanderDetails"]' in css
 
 
 def test_sidebar_screen_buttons_have_a_full_width_tap_target() -> None:
@@ -118,6 +120,23 @@ def test_sidebar_screen_buttons_have_a_full_width_tap_target() -> None:
     assert "width: 2.75rem" in rules[0]
     assert "flex: 0 0 2.75rem" in rules[0]
     assert "white-space: nowrap" in rules[0]
+
+
+def test_main_tabs_share_the_width_like_the_roomies_header() -> None:
+    at = _app()
+    css = _app_css(at)
+    tab_rule = re.search(r'\.stTabs \[data-baseweb="tab"\]\s*\{[^}]*\}', css)
+    assert tab_rule
+    assert "flex: 1 1 0" in tab_rule.group(0)
+    assert "justify-content: center" in tab_rule.group(0)
+
+
+def test_dataframe_keeps_the_border_without_a_second_surface() -> None:
+    at = _app()
+    css = _app_css(at)
+    frame_rule = re.search(r'\[data-testid="stDataFrame"\]\s*\{[^}]*\}', css)
+    assert frame_rule
+    assert "background" not in frame_rule.group(0)
 
 
 def test_footer_is_pinned_to_the_viewport_bottom() -> None:
