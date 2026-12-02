@@ -1510,8 +1510,8 @@ def render_screener_table() -> None:
             "warnings": list(query_result.warnings),
         }
         # A new universe/query must not inherit a stale row selection.
-        st.session_state["selection_epoch"] = (
-            int(st.session_state.get("selection_epoch", 0)) + 1
+        st.session_state["_screener_query_epoch"] = (
+            int(st.session_state.get("_screener_query_epoch", 0)) + 1
         )
         st.session_state["current_page"] = preserved_page
         current_page = preserved_page
@@ -1620,7 +1620,11 @@ def render_screener_table() -> None:
         height=_screener_table_height(row_count),
         on_select="rerun",
         selection_mode="single-row",
-        key=f"{_table_key('screener_table')}_p{int(current_page)}",
+        key=(
+            f"{_table_key('screener_table')}"
+            f"_q{int(st.session_state.get('_screener_query_epoch', 0))}"
+            f"_p{int(current_page)}"
+        ),
     )
     st.caption(
         "Row tint: :green[■ all five buy signals] · :blue[■ four] · "
