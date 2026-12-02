@@ -34,3 +34,28 @@ def test_quality_screen_insider_filter_honors_not_zero():
     quality = next(s for s in POPULAR_SCREENS if "Quality Screen" in s["name"])
     threshold = quality["filters"]["shares_insiders_pct"]["min"]
     assert 0 < threshold < 0.00069
+
+
+def test_short_horizon_quality_screen_sits_below_long_horizon():
+    """The short-history variant is offered right after the original screen."""
+    names = [screen["name"] for screen in POPULAR_SCREENS]
+    long_horizon = next(i for i, name in enumerate(names) if "Quality Screen" in name)
+    short_horizon = next(
+        i for i, name in enumerate(names) if "Short-Horizon Quality" in name
+    )
+    assert short_horizon == long_horizon + 1
+
+
+def test_short_horizon_quality_screen_avoids_long_history_metrics():
+    """Younger listings lack 5Y/10Y/15Y history, so the variant must not filter on it."""
+    short_horizon = next(
+        screen
+        for screen in POPULAR_SCREENS
+        if "Short-Horizon Quality" in screen["name"]
+    )
+    long_history = ("_5y", "_10y", "_15y")
+    assert not [
+        column
+        for column in short_horizon["filters"]
+        if any(marker in column for marker in long_history)
+    ]
