@@ -2,6 +2,23 @@
 
 <!-- version list -->
 
+## v2.15.1 (2026-12-02)
+
+### Bug Fixes
+
+- Avoid bumping selection epoch on screener cache misses
+  ([`898afbb`](https://github.com/billsioros/stonks/commit/898afbb9564035596d55b3be0bc4338ed5defe6d))
+
+- Hide advisor what-if until AI report exists and clear stale screener selections
+  ([`9f98128`](https://github.com/billsioros/stonks/commit/9f981288057da349dddcffe18c489dca7619c92b))
+
+- Remove screener full-universe cache and cross-sync merge
+  ([`0039783`](https://github.com/billsioros/stonks/commit/0039783a32b003cd7c095b29807e138bbd5af31a))
+
+- Stabilize screener pagination and refine advisor tab UX/content
+  ([`4886a25`](https://github.com/billsioros/stonks/commit/4886a25df63f038482de2fa02a82e519aadf4a50))
+
+
 ## v2.15.0 (2026-12-02)
 
 ### Bug Fixes
