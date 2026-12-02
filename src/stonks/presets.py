@@ -78,7 +78,7 @@ POPULAR_SCREENS: list[dict[str, Any]] = [
             "current_ratio": {"min": 1.0},
         },
         "view_preset": "Quality",
-        "sort_column": "roic_pct",
+        "sort_column": "ev_to_ebitda",
         "sort_ascending": False,
     },
     {

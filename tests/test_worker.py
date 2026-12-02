@@ -39,7 +39,7 @@ def _stub_discount_rate(monkeypatch, rate: float = 0.11) -> None:
     monkeypatch.setattr("stonks.worker.current_discount_rate", lambda: rate)
 
 
-def _stub_largest_buys(monkeypatch, buys=None) -> None:
+def _stub_largest_buys(monkeypatch, buys={"AAA": 1_000_000.0}) -> None:
     """Keep the job offline: the real lookup scrapes HedgeFollow."""
     monkeypatch.setattr("stonks.worker.fetch_largest_buys", lambda: buys)
 

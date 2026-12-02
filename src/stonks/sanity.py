@@ -254,7 +254,7 @@ def check_hedgefollow(
     try:
         buys = fetch_largest_buys(fetch)
     except HedgeFollowUnavailable as exc:
-        return CheckResult(platform, "Largest HF Buys", None, f"unreachable: {exc}")
+        return CheckResult(platform, "Largest HF Buys", False, f"unreachable: {exc}")
     if not buys:
         return CheckResult(
             platform,

@@ -395,21 +395,25 @@ def job() -> None:
             )
             return
 
+        hedgefollow_error: str | None = None
         try:
             largest_buys = fetch_largest_buys()
-        except HedgeFollowUnavailable:
+        except HedgeFollowUnavailable as exc:
             largest_buys = None
+            hedgefollow_error = f"HedgeFollow largest-buys fetch failed: {exc}"
         except OSError as exc:
             raise OSError(f"HedgeFollow largest-buys fetch failed: {exc}") from exc
-        if largest_buys is None:
-            logger.warning("⚠️ HedgeFollow buys unavailable; flag left unknown")
-        else:
+        if largest_buys is None and hedgefollow_error is None:
+            hedgefollow_error = "HedgeFollow largest-buys list could not be read"
+        if largest_buys is not None:
             matched = apply_flags(rows, largest_buys)
             logger.info(
                 "🐋 %s symbols in HedgeFollow's largest %s buys",
                 matched,
                 len(largest_buys),
             )
+        else:
+            logger.warning("⚠️ HedgeFollow buys unavailable; flag left unknown")
 
         # Held symbols can sit outside the screener universe (for example an
         # ETF). Keep their last known quote so valuation and alerts survive a
@@ -431,6 +435,16 @@ def job() -> None:
                 )
         except Exception:
             logger.exception("GuruFocus enrichment could not be applied")
+            enriched = 0
+        if hedgefollow_error is not None or not enriched:
+            if hedgefollow_error is not None and not enriched:
+                error = f"{hedgefollow_error}; GuruFocus fair-value enrichment returned no values"
+            elif hedgefollow_error is not None:
+                error = hedgefollow_error
+            else:
+                error = "GuruFocus fair-value enrichment returned no values"
+            _record_sync_outcome(store, attempted_at, "failed", error)
+            return
         _record_sync_outcome(store, attempted_at, "success", "")
 
         changed = _record_change_alerts(store, priced, previous, rows)

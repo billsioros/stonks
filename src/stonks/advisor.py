@@ -49,6 +49,7 @@ _ADVISOR_HEADING = "🧠 AI report"
 _ADVISOR_PICK_COUNT_KEY = "advisor_pick_count"
 _ADVISOR_AUTO_PICK_COUNT_KEY = "advisor_auto_pick_count"
 _ADVISOR_GENERATE_KEY = "advisor_generate"
+_ADVISOR_GENERATE_ERROR_KEY = "advisor_generate_error"
 _DEFAULT_PICK_COUNT = 5
 _DEFAULT_AUTO_PICK_COUNT = True
 _MIN_PICK_COUNT = 1
@@ -59,13 +60,20 @@ _STALE_MESSAGE = (
     "⚠️ Advisor results are stale: filters, search, or pick count changed. "
     "Press ✨ Generate recommendations to refresh."
 )
-_ADVISOR_COLUMNS: tuple[str, ...] = (
+_ADVISOR_TABLE_KEY = "advisor_picks_table"
+_ADVISOR_BACKTEST_KEY = "advisor_send_backtest"
+_ADVISOR_CHECKED_KEY = "advisor_checked_picks"
+_MISSING = "—"
+
+_MERGED_COLUMNS: tuple[str, ...] = (
     "Select",
-    "Rank",
+    "Type",
     "Symbol",
     "Description",
     "Industry",
     "Weight %",
+    "Current %",
+    "New %",
     "Why",
     "Portfolio correlation",
     "Price",
@@ -73,9 +81,6 @@ _ADVISOR_COLUMNS: tuple[str, ...] = (
     "PT upside %",
     "DCF upside %",
 )
-_ADVISOR_TABLE_KEY = "advisor_picks_table"
-_ADVISOR_BACKTEST_KEY = "advisor_send_backtest"
-_MISSING = "—"
 
 
 @dataclass(frozen=True)
@@ -262,26 +267,60 @@ def _factor_text(value: float | None) -> str:
     return _MISSING if number is None else f"{number:+.2f}"
 
 
-def _advisor_table_rows(
+def _merged_advisor_rows(
     store: SQLiteStore,
     picks: Sequence[AdvisorPick],
     row_by_symbol: Mapping[str, Mapping[str, Any]],
     summary: PortfolioSummary,
     positions: list[dict[str, Any]],
+    what_if: WhatIfResult,
+    checked: Sequence[bool],
 ) -> list[dict[str, Any]]:
-    """One ranked, display-only row per pick, with locally computed numbers."""
+    """One table combining existing positions and advisor picks.
+
+    Existing positions, new picks and a total row share a single frame so the
+    before/after allocation sits beside the pick details. ``checked`` controls
+    the Select state for pick rows (existing positions and the total row are
+    never selectable).
+    """
     rows: list[dict[str, Any]] = []
-    for rank, pick in enumerate(picks, start=1):
-        row = row_by_symbol.get(str(pick.symbol).strip().upper(), {})
-        correlation = portfolio_correlation(store, pick.symbol, summary, positions)
+    after_by_symbol = dict(zip(what_if.after_symbols, what_if.after_weights))
+
+    for symbol, current_weight in zip(what_if.current_symbols, what_if.current_weights):
+        row = row_by_symbol.get(str(symbol).strip().upper(), {})
         rows.append(
             {
-                "Select": True,
-                "Rank": rank,
+                "Select": False,
+                "Type": "Existing position",
+                "Symbol": symbol,
+                "Description": _text(row.get("description")),
+                "Industry": _text(row.get("industry")),
+                "Weight %": _MISSING,
+                "Current %": f"{current_weight:.1f}%",
+                "New %": f"{after_by_symbol.get(symbol, current_weight):.1f}%",
+                "Why": _MISSING,
+                "Portfolio correlation": _MISSING,
+                "Price": _number_text(row.get("price")),
+                "P/E": _number_text(row.get("pe_ratio")),
+                "PT upside %": _percent_text(row.get("pt_upside_pct")),
+                "DCF upside %": _percent_text(row.get("dcf_upside_pct")),
+            }
+        )
+
+    for index, pick in enumerate(picks):
+        row = row_by_symbol.get(str(pick.symbol).strip().upper(), {})
+        correlation = portfolio_correlation(store, pick.symbol, summary, positions)
+        new_weight = after_by_symbol.get(str(pick.symbol).strip().upper(), pick.weight)
+        rows.append(
+            {
+                "Select": bool(checked[index]) if index < len(checked) else True,
+                "Type": "New pick",
                 "Symbol": pick.symbol,
                 "Description": _text(row.get("description")),
                 "Industry": _text(row.get("industry")),
                 "Weight %": _percent_text(pick.weight),
+                "Current %": _MISSING,
+                "New %": f"{new_weight:.1f}%",
                 "Why": _text(pick.reason),
                 "Portfolio correlation": _correlation_text(correlation),
                 "Price": _number_text(row.get("price")),
@@ -290,6 +329,25 @@ def _advisor_table_rows(
                 "DCF upside %": _percent_text(row.get("dcf_upside_pct")),
             }
         )
+
+    rows.append(
+        {
+            "Select": False,
+            "Type": "Total",
+            "Symbol": "Total",
+            "Description": _MISSING,
+            "Industry": _MISSING,
+            "Weight %": _MISSING,
+            "Current %": "100.0%",
+            "New %": "100.0%",
+            "Why": _MISSING,
+            "Portfolio correlation": _MISSING,
+            "Price": _MISSING,
+            "P/E": _MISSING,
+            "PT upside %": _MISSING,
+            "DCF upside %": _MISSING,
+        }
+    )
     return rows
 
 
@@ -313,7 +371,7 @@ def _industry_weights(
     return totals
 
 
-def _render_what_if_rail(
+def _render_what_if(
     store: SQLiteStore,
     what_if: WhatIfResult,
     row_by_symbol: Mapping[str, Mapping[str, Any]],
@@ -321,7 +379,12 @@ def _render_what_if_rail(
     stale: bool,
     any_checked: bool,
 ) -> None:
-    """Show the before/after allocation and hand it to the backtest tab."""
+    """Show the before/after allocation table full width, then hand it off.
+
+    The allocation table spans the full tab width and lists every existing
+    position alongside its new what-if allocation, followed by the new picks;
+    totals, correlation and industry weights sit below it.
+    """
     st.caption("What-if allocation")
     before_factor: float | None = None
     after_factor: float | None = None
@@ -333,15 +396,6 @@ def _render_what_if_rail(
             f"after ${what_if.after_total:,.2f} "
             f"(+${what_if.added_cash:,.2f} implied cash)"
         )
-        top = sorted(
-            zip(what_if.after_symbols, what_if.after_weights),
-            key=lambda pair: pair[1],
-            reverse=True,
-        )[:3]
-        if top:
-            holdings = ", ".join(f"{symbol} {weight:.1f}%" for symbol, weight in top)
-            st.markdown(f"**Top holdings** · {holdings}")
-            st.markdown(f"**Largest weight** · {top[0][0]} {top[0][1]:.1f}%")
 
         before_factor = portfolio_correlation_factor(
             store, list(what_if.current_symbols), list(what_if.current_weights)
@@ -363,15 +417,13 @@ def _render_what_if_rail(
         after = _industry_weights(
             what_if.after_symbols, what_if.after_weights, industry_by_symbol
         )
-        lines = ["| Industry | Before | After |", "| --- | ---: | ---: |"]
-        for industry in sorted(set(before) | set(after)):
-            label = industry.replace("|", "\\|")
-            lines.append(
-                f"| {label} | {before.get(industry, 0.0):.1f}% | "
-                f"{after.get(industry, 0.0):.1f}% |"
-            )
         st.markdown("**Industry weights**")
-        st.markdown("\n".join(lines))
+        industry_lines = [
+            f"{industry}: {before.get(industry, 0.0):.1f}% → "
+            f"{after.get(industry, 0.0):.1f}%"
+            for industry in sorted(set(before) | set(after))
+        ]
+        st.markdown("; ".join(industry_lines))
 
     if what_if.cap_applied:
         st.warning(report.ADVISOR_CAP_WARNING)
@@ -462,7 +514,6 @@ def render_advisor_tab(store: SQLiteStore) -> None:
     count_slot = st.container()
     report_slot = st.container()
     table_slot = st.container()
-    controls_slot = st.container()
 
     with count_slot:
         auto_pick_count = bool(
@@ -488,12 +539,11 @@ def render_advisor_tab(store: SQLiteStore) -> None:
                     value=_DEFAULT_PICK_COUNT,
                 )
             )
-    with controls_slot:
-        clicked = st.button("✨ Generate recommendations", key=_ADVISOR_GENERATE_KEY)
 
-    error: str | None = None
-    if clicked:
-        error = _generate_advisor_report(
+    generate_error = st.session_state.get(_ADVISOR_GENERATE_ERROR_KEY)
+
+    def _generate_now() -> str | None:
+        err = _generate_advisor_report(
             store,
             candidates=candidates,
             pick_count=pick_count,
@@ -501,10 +551,46 @@ def render_advisor_tab(store: SQLiteStore) -> None:
             positions=positions,
             fingerprint=fingerprint,
         )
-        state = st.session_state.get(_ADVISOR_SCOPE_KEY)
+        if err:
+            st.session_state[_ADVISOR_GENERATE_ERROR_KEY] = err
+        else:
+            st.session_state.pop(_ADVISOR_GENERATE_ERROR_KEY, None)
+        return err
 
-    # Warn after Generate, so a successful refresh never pairs a stale banner
-    # with brand-new picks. Empty-pool early returns use `initial_stale`.
+    def _debug_prompt() -> str:
+        """Build the external-chatbot prompt fresh for this universe/count."""
+        return _build_advisor_prompt(
+            store,
+            candidates=candidates,
+            pick_count=pick_count,
+            positions=positions,
+        )
+
+    def _use_pasted_reply(raw: str) -> str | None:
+        return _apply_pasted_advisor_report(
+            raw=raw,
+            prompt_factory=_debug_prompt,
+            candidates=candidates,
+            pick_count=pick_count,
+            auto_pick_count=auto_pick_count,
+            fingerprint=fingerprint,
+        )
+
+    with report_slot:
+        report_view.render_advisor_report(
+            scope_key=_ADVISOR_SCOPE_KEY,
+            heading=_ADVISOR_HEADING,
+            generate_clicked=False,
+            generate_error=generate_error,
+            cap_warning=False,
+            prompt_factory=_debug_prompt,
+            paste_handler=_use_pasted_reply,
+            generate_now=_generate_now,
+            generate_label="✨ Generate recommendations",
+        )
+
+    # Re-read state after a possible generation so stale/picks reflect it.
+    state = st.session_state.get(_ADVISOR_SCOPE_KEY)
     stale = _is_stale(
         state,
         pick_count=pick_count,
@@ -512,9 +598,8 @@ def render_advisor_tab(store: SQLiteStore) -> None:
         fingerprint=fingerprint,
     )
     if stale:
-        with controls_slot:
+        with count_slot:
             st.warning(_STALE_MESSAGE)
-
     parsed = state.get("report") if isinstance(state, Mapping) else None
     # A stale result was generated for its own count mode/count, so keep showing
     # its picks instead of truncating them to the newly selected values.
@@ -537,91 +622,86 @@ def render_advisor_tab(store: SQLiteStore) -> None:
         and holding.market_usd > 0
     ]
     stored_picks = tuple(parsed.picks) if parsed is not None else ()
-    # Holdings may have changed since generation. Drop newly held symbols and
-    # zero-weight picks from this hypothetical view; never write to the store.
-    picks = tuple(
-        pick
-        for pick in stored_picks[:display_count]
-        if str(pick.symbol).strip().upper() not in held_symbols and pick.weight > 0
-    )
     row_by_symbol = {
         str(row.get("symbol") or "").strip().upper(): row for row in matching
     }
-
-    def _debug_prompt() -> str:
-        """Build the external-chatbot prompt fresh for this universe/count."""
-        return _build_advisor_prompt(
-            store,
-            candidates=candidates,
-            pick_count=pick_count,
-            positions=positions,
-        )
-
-    def _use_pasted_reply(raw: str) -> str | None:
-        return _apply_pasted_advisor_report(
-            raw=raw,
-            prompt_factory=_debug_prompt,
-            candidates=candidates,
-            pick_count=pick_count,
-            auto_pick_count=auto_pick_count,
-            fingerprint=fingerprint,
-        )
-
-    # Cap application depends on the suggested weights, not on checkboxes, so
-    # the report at the top can show the same flag as the rail below it.
+    screener_symbols = set(row_by_symbol)
+    # Holdings may have changed since generation. Drop newly held symbols,
+    # symbols no longer in the current screener universe, and zero-weight
+    # picks from this hypothetical view; never write to the store.
+    picks = tuple(
+        pick
+        for pick in stored_picks[:display_count]
+        if str(pick.symbol).strip().upper() not in held_symbols
+        and str(pick.symbol).strip().upper() in screener_symbols
+        and pick.weight > 0
+    )
     cap_warning = build_what_if(holdings, picks, [True] * len(picks)).cap_applied
-    with report_slot:
-        report_view.render_advisor_report(
-            scope_key=_ADVISOR_SCOPE_KEY,
-            heading=_ADVISOR_HEADING,
-            generate_clicked=clicked,
-            generate_error=error,
-            cap_warning=cap_warning,
-            prompt_factory=_debug_prompt,
-            paste_handler=_use_pasted_reply,
-        )
+    if cap_warning:
+        st.warning(report.ADVISOR_CAP_WARNING)
 
     with table_slot:
-        table_col, rail_col = st.columns([3, 2], vertical_alignment="top")
-        with table_col:
-            checked: list[bool] = []
-            if picks:
-                if positions:
-                    st.caption(
-                        f"⚠️ marks correlation at or above "
-                        f"{HIGH_CORRELATION_THRESHOLD:.2f} with the portfolio."
-                    )
-                disabled = [column for column in _ADVISOR_COLUMNS if column != "Select"]
-                if stale:
-                    disabled.append("Select")
-                edited = st.data_editor(
-                    pd.DataFrame(
-                        _advisor_table_rows(
-                            store, picks, row_by_symbol, summary, positions
-                        ),
-                        columns=list(_ADVISOR_COLUMNS),
-                    ),
-                    column_config={
-                        "Select": st.column_config.CheckboxColumn(
-                            "Select", default=True
-                        )
-                    },
-                    disabled=disabled,
-                    hide_index=True,
-                    width="stretch",
-                    key=_ADVISOR_TABLE_KEY,
+        checked: list[bool] = []
+        if picks:
+            if positions:
+                st.caption(
+                    f"⚠️ marks correlation at or above "
+                    f"{HIGH_CORRELATION_THRESHOLD:.2f} with the portfolio."
                 )
-                checked = [bool(value) for value in edited["Select"]]
-
-        what_if = build_what_if(holdings, picks, checked)
-        with rail_col:
-            _render_what_if_rail(
-                store,
-                what_if,
-                row_by_symbol,
-                stale=stale,
-                any_checked=any(checked),
+            prev_checked_raw = st.session_state.get(_ADVISOR_CHECKED_KEY)
+            if not isinstance(prev_checked_raw, list) or len(prev_checked_raw) != len(
+                picks
+            ):
+                prev_checked = [True] * len(picks)
+            else:
+                prev_checked = [bool(value) for value in prev_checked_raw]
+            what_if_preview = build_what_if(holdings, picks, prev_checked)
+            disabled = [column for column in _MERGED_COLUMNS if column != "Select"]
+            if stale:
+                disabled = list(_MERGED_COLUMNS)
+            edited = st.data_editor(
+                pd.DataFrame(
+                    _merged_advisor_rows(
+                        store,
+                        picks,
+                        row_by_symbol,
+                        summary,
+                        positions,
+                        what_if_preview,
+                        prev_checked,
+                    ),
+                    columns=list(_MERGED_COLUMNS),
+                ),
+                column_config={
+                    "Select": st.column_config.CheckboxColumn("Select", default=True)
+                },
+                disabled=disabled,
+                hide_index=True,
+                width="stretch",
+                key=_ADVISOR_TABLE_KEY,
             )
+            pick_symbols = {str(pick.symbol).strip().upper() for pick in picks}
+            checked = [
+                bool(row.get("Select"))
+                for row in edited.to_dict("records")
+                if str(row.get("Symbol") or "").strip().upper() in pick_symbols
+            ]
+            if len(checked) != len(picks):
+                checked = prev_checked
+            st.session_state[_ADVISOR_CHECKED_KEY] = checked
+
+    # Portfolio statistics and the what-if rail describe an advisor result, so
+    # they stay hidden until the AI has actually returned one. A stored report
+    # with no surviving picks still counts as a response.
+    if parsed is not None:
+        what_if = build_what_if(holdings, picks, checked)
+        _render_what_if(
+            store,
+            what_if,
+            row_by_symbol,
+            stale=stale,
+            any_checked=any(checked),
+        )
 
 
 def _current_pick_count() -> int:
