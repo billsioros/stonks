@@ -145,7 +145,7 @@ def _record_daily_move_alerts(
     watched: set[str],
     rows: list[dict[str, Any]],
     previous: dict[str, dict[str, Any]] | None = None,
-) -> int:
+) -> tuple[int, set[str]]:
     """Record 5% moves from each watched symbol's first price of the day."""
     day = alerts.day_bucket()
     try:
@@ -179,7 +179,7 @@ def _record_daily_move_alerts(
             alert.dedupe_key,
         ):
             inserted += 1
-    return inserted
+    return inserted, {alert.symbol for alert in fired}
 
 
 def fetch_watched_news(store: SQLiteStore, symbols: list[str]) -> int:
@@ -367,7 +367,8 @@ def job() -> None:
             if is_stock_row(row) or symbol in held
         }
         previous = {symbol: stored[symbol] for symbol in priced}
-        news_symbols = sorted((set(store.get_watchlist_symbols()) & priced) | held)
+        watch_only = set(store.get_watchlist_symbols()) - held
+        news_symbols = sorted((watch_only & priced) | held)
         # Headlines come from the cached overview page, not the screener
         # snapshot, so a failed refresh must not starve news alerts.
         news = fetch_watched_news(store, news_symbols)
@@ -444,7 +445,10 @@ def job() -> None:
                 alert.dedupe_key,
             ):
                 buy_opps += 1
-        daily_moves = _record_daily_move_alerts(store, priced, rows, previous)
+        daily_moves, moved_symbols = _record_daily_move_alerts(
+            store, priced, rows, previous
+        )
+        released_news += _release_pending_news(store, watch_only & moved_symbols)
         if daily_moves:
             logger.info("🔔 %s daily-move alerts", daily_moves)
         if changed or news or released_news or buy_opps:
