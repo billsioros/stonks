@@ -2,6 +2,22 @@
 
 <!-- version list -->
 
+## v2.15.0 (2026-12-02)
+
+### Bug Fixes
+
+- Let the app and worker share SQLite safely
+  ([`f543395`](https://github.com/billsioros/stonks/commit/f5433959504d5faff32a179050f3d0d9e560bff4))
+
+- Shorten quality preset name and reuse quality view
+  ([`9a1773c`](https://github.com/billsioros/stonks/commit/9a1773c550ea964172342292e08784d85bf515b5))
+
+### Features
+
+- Add short-horizon quality screen preset
+  ([`2a33e0d`](https://github.com/billsioros/stonks/commit/2a33e0d5599f21cb312258be087c97491e4f9d52))
+
+
 ## v2.14.0 (2026-12-02)
 
 ### Code Style
