@@ -974,9 +974,19 @@ def apply_screen_state(screen: dict[str, Any]) -> None:
     """Load a screen's filters, view and sorting into the session, consistently."""
     st.session_state["active_filters"] = _prune_filters(screen.get("filters") or {})
     st.session_state["view_preset"] = screen.get("view_preset", "Overview")
-    if screen.get("sort_column"):
-        st.session_state["sort_column"] = screen["sort_column"]
-    st.session_state["sort_ascending"] = screen.get("sort_ascending", True)
+    sort_column = screen.get("sort_column")
+    sort_ascending = screen.get("sort_ascending", True)
+    st.session_state["sort_column"] = sort_column
+    st.session_state["sort_ascending"] = sort_ascending
+    # The sort widgets have their own browser-side state. Set it explicitly so
+    # the first render after loading a screen uses the screen's sort instead of
+    # a stale value that only reappears on the next interaction.
+    st.session_state["sort_select"] = (
+        COLUMN_DISPLAY_NAMES.get(sort_column, sort_column)
+        if sort_column in NUMERIC_FILTER_COLUMNS
+        else "None"
+    )
+    st.session_state["sort_order"] = "Ascending" if sort_ascending else "Descending"
     st.session_state["current_page"] = 1
     # Bump the filter widget epoch so keyed widgets re-initialize from the
     # freshly loaded screen instead of keeping stale values from a previous
