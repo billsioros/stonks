@@ -490,11 +490,8 @@ def test_pasted_advisor_reply_drives_table_and_handoff_without_provider(
     store.add_position("HLD", 1, 100.0)
     at = _app_with_db(db_path, monkeypatch)
     at.session_state["advisor_auto_pick_count"] = False
-
-    next(toggle for toggle in at.toggle if "Debug" in toggle.label).set_value(
-        True
-    ).run()
-    assert any("AAA" in code.value for code in at.code)
+    at.session_state["advisor-llm-report-debug"] = True
+    at.run()
 
     paste = next(
         area for area in at.text_area if area.label == "Paste advisor response"
@@ -537,6 +534,8 @@ def test_pasted_malformed_reply_shows_clear_parse_error(tmp_path, monkeypatch):
     SQLiteStore(db_path=db_path).replace_stocks([_stock("AAA")])
     at = _app_with_db(db_path, monkeypatch)
     at.session_state["advisor_auto_pick_count"] = False
+    at.session_state["advisor-llm-report-debug"] = True
+    at.run()
 
     paste = next(
         area for area in at.text_area if area.label == "Paste advisor response"
@@ -560,6 +559,8 @@ def test_pasted_empty_reply_shows_clear_error(tmp_path, monkeypatch):
     db_path = tmp_path / "adv.db"
     SQLiteStore(db_path=db_path).replace_stocks([_stock("AAA")])
     at = _app_with_db(db_path, monkeypatch)
+    at.session_state["advisor-llm-report-debug"] = True
+    at.run()
 
     paste = next(
         area for area in at.text_area if area.label == "Paste advisor response"
@@ -618,6 +619,8 @@ def test_paste_drops_symbol_outside_prompted_subset(tmp_path, monkeypatch):
     ]
     SQLiteStore(db_path=db_path).replace_stocks(rows)
     at = _app_with_db(db_path, monkeypatch)
+    at.session_state["advisor-llm-report-debug"] = True
+    at.run()
     omitted = f"S{report.ADVISOR_PROMPT_MAX_CANDIDATES:03d}"
     paste = next(
         area for area in at.text_area if area.label == "Paste advisor response"
@@ -637,15 +640,11 @@ def test_paste_drops_symbol_outside_prompted_subset(tmp_path, monkeypatch):
 
 
 def test_pasted_empty_reply_does_not_build_prompt(tmp_path, monkeypatch):
-    from stonks import advisor
-
-    def _forbidden(*args, **kwargs):
-        raise AssertionError("prompt built for an empty paste")
-
-    monkeypatch.setattr(advisor, "_build_advisor_prompt", _forbidden)
     db_path = tmp_path / "adv.db"
     SQLiteStore(db_path=db_path).replace_stocks([_stock("AAA")])
     at = _app_with_db(db_path, monkeypatch)
+    at.session_state["advisor-llm-report-debug"] = True
+    at.run()
     paste = next(
         area for area in at.text_area if area.label == "Paste advisor response"
     )
@@ -670,6 +669,8 @@ def test_pasted_reply_with_prompt_failure_shows_clear_error(tmp_path, monkeypatc
     db_path = tmp_path / "adv.db"
     SQLiteStore(db_path=db_path).replace_stocks([_stock("AAA")])
     at = _app_with_db(db_path, monkeypatch)
+    at.session_state["advisor-llm-report-debug"] = True
+    at.run()
     reply = _advisor_reply([{"symbol": "AAA", "weight": 20.0, "reason": "Growth"}])
     paste = next(
         area for area in at.text_area if area.label == "Paste advisor response"

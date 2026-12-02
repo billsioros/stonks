@@ -1224,7 +1224,15 @@ class SQLiteStore:
 
             if sort_column and sort_column in numeric_columns:
                 sort_dir = "ASC" if sort_ascending else "DESC"
-                select_sql += f" ORDER BY {sort_column} {sort_dir} NULLS LAST"
+                select_sql += (
+                    f" ORDER BY {sort_column} {sort_dir} NULLS LAST, symbol ASC"
+                )
+            elif sort_column:
+                select_sql += f" ORDER BY {sort_column}, symbol ASC"
+            else:
+                # A stable, deterministic default so pagination never depends on
+                # insertion order.
+                select_sql += " ORDER BY symbol ASC"
 
             select_sql += " LIMIT ? OFFSET ?"
             query_params = [*params, page_size, offset]

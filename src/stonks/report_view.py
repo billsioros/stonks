@@ -131,26 +131,26 @@ def render_advisor_report(
                     shown_prompt = "Prompt unavailable — see the error above."
             with st.container(height=180, border=True):
                 st.code(shown_prompt, language="text")
-        if paste_handler is not None:
-            st.caption(
-                "Use the prompt above in an external chatbot, then paste its "
-                "JSON reply below."
-            )
-            pasted = st.text_area(
-                "Paste advisor response",
-                key=f"{scope_key}-paste",
-                height=160,
-            )
-            if st.button("Use pasted response", key=f"{scope_key}-paste-button"):
-                try:
-                    paste_error = paste_handler(pasted)
-                except Exception as exc:  # noqa: BLE001 - keep the drawer usable
-                    st.error(f"Could not apply pasted advisor response: {exc}")
-                else:
-                    if paste_error:
-                        st.error(paste_error)
+            if paste_handler is not None:
+                st.caption(
+                    "Use the prompt above in an external chatbot, then paste its "
+                    "JSON reply below."
+                )
+                pasted = st.text_area(
+                    "Paste advisor response",
+                    key=f"{scope_key}-paste",
+                    height=160,
+                )
+                if st.button("Use pasted response", key=f"{scope_key}-paste-button"):
+                    try:
+                        paste_error = paste_handler(pasted)
+                    except Exception as exc:  # noqa: BLE001 - keep the drawer usable
+                        st.error(f"Could not apply pasted advisor response: {exc}")
                     else:
-                        st.rerun()
+                        if paste_error:
+                            st.error(paste_error)
+                        else:
+                            st.rerun()
 
 
 def render_llm_report(

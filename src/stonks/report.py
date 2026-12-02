@@ -208,31 +208,28 @@ ADVISOR_SECTIONS: str = (
     "maximize growth with diversification in mind.\n"
     "\n"
     "## Why these picks\n"
-    "Why each pick outranks the other candidate rows, backed by supplied "
-    "figures.\n"
+    "One bullet per pick, naming only the figures that make it outrank the "
+    "other candidate rows.\n"
     "\n"
     "## Fit with your portfolio\n"
-    "How the picks complement the listed holdings, using only supplied "
-    "figures.\n"
+    "Two or three sentences on how the picks complement the listed holdings, "
+    "using only supplied figures.\n"
     "\n"
     "## Diversification and concentration changes\n"
     "The concentration and overlap changes, described with supplied figures "
     "only. Do not compute or invent portfolio statistics.\n"
     "\n"
     "## Risks and what would change the ranking\n"
-    "The strongest case against each pick and the supplied figures that "
-    "would reorder the ranking.\n"
+    "One bullet per pick: the strongest case against it and the supplied "
+    "figures that would reorder the ranking.\n"
     "\n"
     "## TL;DR\n"
-    "Three or four short sentences condensing the ranking and its main risk.\n"
+    "Two or three short sentences condensing the ranking and its main risk.\n"
     "\n"
-    "Citations: inline every figure or claim with the source row and field it "
-    "came from, e.g. `[Source: AAA, pe_ratio]` or `[Source: HLD, weight_pct]`. "
-    "Use the exact displayed field label for every figure and citation; never "
-    "rename, abbreviate, or reinterpret a field. Place one citation "
-    "immediately after each figure; a citation must not cover a list of "
-    "figures. Use only fields shown in the tables and never emit an empty or "
-    "partial citation. A heading is not a source.\n"
+    "Style: terse and skimmable. No source citations, no field names in "
+    "brackets, and no restating the prompt or the headings. Use the exact "
+    "displayed field label when naming a figure; never rename or reinterpret "
+    "one.\n"
 )
 
 ADVISOR_SYSTEM_INSTRUCTION: str = (
@@ -242,11 +239,10 @@ ADVISOR_SYSTEM_INSTRUCTION: str = (
     "30 means 30%, not 0.30; finite and non-negative) and `reason` (a string). "
     "Choose symbols only from the supplied candidate rows. Use only the "
     "figures provided -- do not invent data, do not make price predictions, "
-    "and do not supply portfolio statistics. Cite every figure inline with "
-    "its source row and field. Use the exact displayed field label for every "
-    "figure and citation; never rename, abbreviate, or reinterpret a field. "
-    "Place one citation immediately after each figure; a citation must not "
-    "cover a list of figures. "
+    "and do not supply portfolio statistics. Be concise: state the figures "
+    "that matter and skip the rest. Do not add source citations or bracketed "
+    "field names. Use the exact displayed field label when naming a figure; "
+    "never rename, abbreviate, or reinterpret a field. "
     f"{GAP_DISCLAIMER} "
     "This is research support, not financial advice."
 )
@@ -343,6 +339,21 @@ def _tier_text(value: Any) -> str:
     return BUY_TIER_LABELS.get(int(_number(value) or 0), "Not highlighted")
 
 
+_CITATION_RE = re.compile(
+    r"\s*\[(?:Source|Sources):[^\]]*\]",
+    re.IGNORECASE,
+)
+
+
+def strip_citations(text: str) -> str:
+    """Drop `[Source: ...]` / `[Sources: ...]` citations and tidy the spacing."""
+    cleaned = _CITATION_RE.sub("", text)
+    cleaned = re.sub(r"[ \t]+", " ", cleaned)
+    cleaned = re.sub(r" +([.,;:!?)])", r"\1", cleaned)
+    cleaned = re.sub(r"\n{3,}", "\n\n", cleaned)
+    return cleaned.strip()
+
+
 def parse_advisor_reply(text: str, allowed_symbols: Collection[str]) -> AdvisorReport:
     """Validate one advisor JSON reply into an AdvisorReport.
 
@@ -397,11 +408,11 @@ def parse_advisor_reply(text: str, allowed_symbols: Collection[str]) -> AdvisorR
         if not isinstance(reason, str) or not reason.strip():
             raise ValueError(f"empty reason for {symbol}")
         seen.add(symbol)
-        parsed.append(AdvisorPick(symbol, weight, reason.strip()))
+        parsed.append(AdvisorPick(symbol, weight, strip_citations(reason)))
 
     if not parsed:
         raise ValueError("no valid picks in advisor reply")
-    return AdvisorReport(summary=summary, picks=tuple(parsed))
+    return AdvisorReport(summary=strip_citations(summary), picks=tuple(parsed))
 
 
 def _num(value: Any) -> str:
@@ -685,8 +696,9 @@ def advisor_report_prompt(
         "below; do not introduce any other symbol. The candidates below are a "
         "bounded subset of the current screen; "
         f"{omitted} supplied rows were omitted to keep the prompt within the "
-        f"model limit. {count_instruction}{highlight_instruction}Cite every "
-        "figure with its source row and field.\n\n"
+        f"model limit. {count_instruction}{highlight_instruction}Be concise: "
+        "state the figures that matter and skip the rest; do not add source "
+        "citations or bracketed field names.\n\n"
     )
     data = "\n\n".join(
         [

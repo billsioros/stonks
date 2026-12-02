@@ -313,7 +313,7 @@ def _industry_weights(
     return totals
 
 
-def _render_what_if_rail(
+def _render_what_if(
     store: SQLiteStore,
     what_if: WhatIfResult,
     row_by_symbol: Mapping[str, Mapping[str, Any]],
@@ -321,13 +321,56 @@ def _render_what_if_rail(
     stale: bool,
     any_checked: bool,
 ) -> None:
-    """Show the before/after allocation and hand it to the backtest tab."""
+    """Show the before/after allocation table full width, then hand it off.
+
+    The allocation table spans the full tab width and lists every existing
+    position alongside its new what-if allocation, followed by the new picks;
+    totals, correlation and industry weights sit below it.
+    """
     st.caption("What-if allocation")
     before_factor: float | None = None
     after_factor: float | None = None
     if what_if.current_total <= 0:
         st.warning("Add a priced portfolio to use what-if")
     else:
+        after_by_symbol = dict(zip(what_if.after_symbols, what_if.after_weights))
+        current_by_symbol = dict(zip(what_if.current_symbols, what_if.current_weights))
+        allocation_rows: list[dict[str, Any]] = []
+        for symbol, current_weight in zip(
+            what_if.current_symbols, what_if.current_weights
+        ):
+            allocation_rows.append(
+                {
+                    "Symbol": symbol,
+                    "Type": "Existing position",
+                    "Current %": f"{current_weight:.1f}%",
+                    "New %": f"{after_by_symbol.get(symbol, current_weight):.1f}%",
+                }
+            )
+        for symbol, new_weight in zip(what_if.after_symbols, what_if.after_weights):
+            if symbol in current_by_symbol:
+                continue
+            allocation_rows.append(
+                {
+                    "Symbol": symbol,
+                    "Type": "New pick",
+                    "Current %": "—",
+                    "New %": f"{new_weight:.1f}%",
+                }
+            )
+        allocation_rows.append(
+            {
+                "Symbol": "Total",
+                "Type": "",
+                "Current %": "100.0%",
+                "New %": "100.0%",
+            }
+        )
+        st.dataframe(
+            pd.DataFrame(allocation_rows),
+            hide_index=True,
+            width="stretch",
+        )
         st.markdown(
             f"**Portfolio total** · before ${what_if.current_total:,.2f} → "
             f"after ${what_if.after_total:,.2f} "
@@ -537,16 +580,20 @@ def render_advisor_tab(store: SQLiteStore) -> None:
         and holding.market_usd > 0
     ]
     stored_picks = tuple(parsed.picks) if parsed is not None else ()
-    # Holdings may have changed since generation. Drop newly held symbols and
-    # zero-weight picks from this hypothetical view; never write to the store.
-    picks = tuple(
-        pick
-        for pick in stored_picks[:display_count]
-        if str(pick.symbol).strip().upper() not in held_symbols and pick.weight > 0
-    )
     row_by_symbol = {
         str(row.get("symbol") or "").strip().upper(): row for row in matching
     }
+    screener_symbols = set(row_by_symbol)
+    # Holdings may have changed since generation. Drop newly held symbols,
+    # symbols no longer in the current screener universe, and zero-weight
+    # picks from this hypothetical view; never write to the store.
+    picks = tuple(
+        pick
+        for pick in stored_picks[:display_count]
+        if str(pick.symbol).strip().upper() not in held_symbols
+        and str(pick.symbol).strip().upper() in screener_symbols
+        and pick.weight > 0
+    )
 
     def _debug_prompt() -> str:
         """Build the external-chatbot prompt fresh for this universe/count."""
@@ -582,46 +629,41 @@ def render_advisor_tab(store: SQLiteStore) -> None:
         )
 
     with table_slot:
-        table_col, rail_col = st.columns([3, 2], vertical_alignment="top")
-        with table_col:
-            checked: list[bool] = []
-            if picks:
-                if positions:
-                    st.caption(
-                        f"⚠️ marks correlation at or above "
-                        f"{HIGH_CORRELATION_THRESHOLD:.2f} with the portfolio."
-                    )
-                disabled = [column for column in _ADVISOR_COLUMNS if column != "Select"]
-                if stale:
-                    disabled.append("Select")
-                edited = st.data_editor(
-                    pd.DataFrame(
-                        _advisor_table_rows(
-                            store, picks, row_by_symbol, summary, positions
-                        ),
-                        columns=list(_ADVISOR_COLUMNS),
-                    ),
-                    column_config={
-                        "Select": st.column_config.CheckboxColumn(
-                            "Select", default=True
-                        )
-                    },
-                    disabled=disabled,
-                    hide_index=True,
-                    width="stretch",
-                    key=_ADVISOR_TABLE_KEY,
+        checked: list[bool] = []
+        if picks:
+            if positions:
+                st.caption(
+                    f"⚠️ marks correlation at or above "
+                    f"{HIGH_CORRELATION_THRESHOLD:.2f} with the portfolio."
                 )
-                checked = [bool(value) for value in edited["Select"]]
-
-        what_if = build_what_if(holdings, picks, checked)
-        with rail_col:
-            _render_what_if_rail(
-                store,
-                what_if,
-                row_by_symbol,
-                stale=stale,
-                any_checked=any(checked),
+            disabled = [column for column in _ADVISOR_COLUMNS if column != "Select"]
+            if stale:
+                disabled.append("Select")
+            edited = st.data_editor(
+                pd.DataFrame(
+                    _advisor_table_rows(
+                        store, picks, row_by_symbol, summary, positions
+                    ),
+                    columns=list(_ADVISOR_COLUMNS),
+                ),
+                column_config={
+                    "Select": st.column_config.CheckboxColumn("Select", default=True)
+                },
+                disabled=disabled,
+                hide_index=True,
+                width="stretch",
+                key=_ADVISOR_TABLE_KEY,
             )
+            checked = [bool(value) for value in edited["Select"]]
+
+    what_if = build_what_if(holdings, picks, checked)
+    _render_what_if(
+        store,
+        what_if,
+        row_by_symbol,
+        stale=stale,
+        any_checked=any(checked),
+    )
 
 
 def _current_pick_count() -> int:

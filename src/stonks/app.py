@@ -51,6 +51,10 @@ from stonks.portfolio import (
 from stonks.presets import POPULAR_SCREENS, default_screen
 from stonks.store import SQLiteStore, is_stock_row
 
+# Bumping this resets every keyed filter widget when a screen is loaded, so a
+# preset's values replace whatever the previous screen left in session state.
+_FILTER_EPOCH_KEY = "filter_widget_epoch"
+
 logger = logging.getLogger(__name__)
 
 # ── Page configuration ──────────────────────────────────────────────
@@ -973,6 +977,12 @@ def apply_screen_state(screen: dict[str, Any]) -> None:
         st.session_state["sort_column"] = screen["sort_column"]
     st.session_state["sort_ascending"] = screen.get("sort_ascending", True)
     st.session_state["current_page"] = 1
+    # Bump the filter widget epoch so keyed widgets re-initialize from the
+    # freshly loaded screen instead of keeping stale values from a previous
+    # preset/saved screen.
+    st.session_state[_FILTER_EPOCH_KEY] = (
+        int(st.session_state.get(_FILTER_EPOCH_KEY) or 0) + 1
+    )
 
 
 def _next_attempt_text(raw: Any, *, now: float) -> str:
@@ -1201,6 +1211,9 @@ def render_sidebar_filters() -> dict[str, Any]:
 def render_top_filters() -> dict[str, Any]:
     """Render numeric and category filters in a grid above the stock view."""
     filters = st.session_state.get("active_filters", {}).copy()
+    # Every widget key carries the screen epoch so loading a screen rebuilds the
+    # widgets from its values instead of reusing the previous screen's state.
+    epoch = int(st.session_state.get(_FILTER_EPOCH_KEY) or 0)
     store = get_store()
     available_numeric = [c for c in NUMERIC_FILTER_COLUMNS]
     available_enum = [c for c in ENUM_FILTER_COLUMNS]
@@ -1215,7 +1228,7 @@ def render_top_filters() -> dict[str, Any]:
                 "➕ Add Filter",
                 options=[""]
                 + [COLUMN_DISPLAY_NAMES.get(c, c) for c in available_numeric],
-                key="add_filter_dropdown",
+                key=f"add_filter_dropdown_{epoch}",
             )
             if filter_to_add:
                 # Find the column key for the display name
@@ -1233,7 +1246,7 @@ def render_top_filters() -> dict[str, Any]:
                 "🔍 Search symbols",
                 value=st.session_state.get("search_query", ""),
                 placeholder="Symbol or company name...",
-                key="search_input_top",
+                key=f"search_input_top_{epoch}",
             )
             st.session_state["search_query"] = search_query
 
@@ -1243,6 +1256,9 @@ def render_top_filters() -> dict[str, Any]:
                 st.session_state["active_filters"] = {}
                 st.session_state["search_query"] = ""
                 st.session_state["current_page"] = 1
+                st.session_state[_FILTER_EPOCH_KEY] = (
+                    int(st.session_state.get(_FILTER_EPOCH_KEY) or 0) + 1
+                )
                 st.rerun()
 
         # ── Category Filters ──────────────────────────────────────
@@ -1259,7 +1275,7 @@ def render_top_filters() -> dict[str, Any]:
                     COLUMN_DISPLAY_NAMES.get(col, col),
                     options=unique_vals,
                     default=filters.get(col, {}).get("values", []),
-                    key=f"top_filter_enum_{col}",
+                    key=f"top_filter_enum_{epoch}_{col}",
                 )
                 if selected:
                     filters[col] = {"values": selected}
@@ -1294,7 +1310,7 @@ def render_top_filters() -> dict[str, Any]:
                                     value=float(spec.get("min"))
                                     if spec.get("min") is not None
                                     else None,
-                                    key=f"top_min_{col}",
+                                    key=f"top_min_{epoch}_{col}",
                                     label_visibility="collapsed",
                                     placeholder="Min",
                                 )
@@ -1304,7 +1320,7 @@ def render_top_filters() -> dict[str, Any]:
                                     value=float(spec.get("max"))
                                     if spec.get("max") is not None
                                     else None,
-                                    key=f"top_max_{col}",
+                                    key=f"top_max_{epoch}_{col}",
                                     label_visibility="collapsed",
                                     placeholder="Max",
                                 )
@@ -1316,7 +1332,7 @@ def render_top_filters() -> dict[str, Any]:
                                 )
                                 if st.button(
                                     "✕",
-                                    key=f"del_filter_{col}",
+                                    key=f"del_filter_{epoch}_{col}",
                                     help=f"Remove {display_name} filter",
                                 ):
                                     del filters[col]
@@ -2019,6 +2035,7 @@ def _init_session_state() -> None:
         "page": "screener",
         "detail_symbol": None,
         "selection_epoch": 0,
+        "filter_widget_epoch": 0,
     }
     for key, value in defaults.items():
         st.session_state.setdefault(key, value)

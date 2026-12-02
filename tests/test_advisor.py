@@ -18,9 +18,7 @@ def _reply(summary: str, picks: list[dict]) -> str:
 
 
 def _summary() -> str:
-    return "\n\n".join(
-        f"## {heading}\nText [Source: AAA, pe_ratio]" for heading in ADVISOR_HEADINGS
-    )
+    return "\n\n".join(f"## {heading}\nText" for heading in ADVISOR_HEADINGS)
 
 
 def test_parse_advisor_reply_accepts_fenced_json():
@@ -131,7 +129,7 @@ def test_advisor_prompt_marks_screener_highlights_and_allows_other_picks():
     assert "may pick a non-highlighted candidate" in prompt
 
 
-def test_advisor_prompt_states_weight_units_and_bans_empty_citations():
+def test_advisor_prompt_states_weight_units_and_bans_citations():
     prompt = advisor_report_prompt(
         [{"symbol": "AAA", "price": 10}],
         5,
@@ -140,10 +138,10 @@ def test_advisor_prompt_states_weight_units_and_bans_empty_citations():
     )
     assert "as a percent" in prompt
     assert "0.30" in prompt
-    assert "empty or partial citation" in prompt
+    assert "source citations" in prompt
 
 
-def test_advisor_prompt_requires_exact_field_labels_and_per_figure_citations():
+def test_advisor_prompt_requires_exact_field_labels_and_no_citations():
     prompt = advisor_report_prompt(
         [{"symbol": "AAA", "price": 10}],
         5,
@@ -153,7 +151,7 @@ def test_advisor_prompt_requires_exact_field_labels_and_per_figure_citations():
 
     assert "exact displayed field label" in prompt
     assert "never rename" in prompt
-    assert "immediately after each figure" in prompt
+    assert "source citations" in prompt
 
 
 def test_advisor_system_instruction_requires_exact_field_labels():
@@ -161,7 +159,7 @@ def test_advisor_system_instruction_requires_exact_field_labels():
 
     assert "exact displayed field label" in ADVISOR_SYSTEM_INSTRUCTION
     assert "never rename" in ADVISOR_SYSTEM_INSTRUCTION
-    assert "immediately after each figure" in ADVISOR_SYSTEM_INSTRUCTION
+    assert "source citations" in ADVISOR_SYSTEM_INSTRUCTION
 
 
 def test_advisor_system_instruction_states_weight_units():
@@ -532,6 +530,8 @@ def test_debug_prompt_is_rebuilt_when_no_result_is_stored():
 def test_drawer_shows_paste_handler_failure_without_crashing():
     at = AppTest.from_string(_DRAWER_PASTE_ERROR_APP, default_timeout=180)
     at.run()
+    toggle = next(t for t in at.toggle if "Debug" in t.label)
+    toggle.set_value(True).run()
     next(
         button for button in at.button if button.label == "Use pasted response"
     ).click().run()
