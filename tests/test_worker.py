@@ -309,10 +309,10 @@ def test_fetch_watched_news_only_reports_unseen_links(monkeypatch, tmp_path):
     assert fetch_watched_news(store, ["AAA"]) == 2
     assert fetch_watched_news(store, ["AAA"]) == 0
 
-    news = {a["dedupe_key"]: a for a in store.get_alerts() if a["kind"] == "news"}
-    assert set(news) == {"AAA:news:https://x/a", "AAA:news:https://x/b"}
-    assert news["AAA:news:https://x/a"]["severity"] == "info"
-    assert news["AAA:news:https://x/a"]["detail"] == "WSJ · 1 hour ago"
+    pending = {item["dedupe_key"]: item for item in store.get_pending_news("AAA")}
+    assert set(pending) == {"AAA:news:https://x/a", "AAA:news:https://x/b"}
+    assert pending["AAA:news:https://x/a"]["detail"] == "WSJ · 1 hour ago"
+    assert store.get_alerts(unread_only=False) == []
 
 
 def test_fetch_watched_news_caps_per_sync(monkeypatch, tmp_path):
@@ -338,7 +338,63 @@ def test_fetch_watched_news_skips_unreachable_symbols(monkeypatch, tmp_path):
     monkeypatch.setattr("stonks.worker.load_page", lambda *a, **k: (None, None))
 
     assert fetch_watched_news(store, ["ZZZZ"]) == 0
+    assert store.get_pending_news("ZZZZ") == []
     assert store.get_alerts(unread_only=False) == []
+
+
+def test_job_alerts_held_etf_news_immediately(monkeypatch, tmp_path) -> None:
+    store = _real_store(monkeypatch, tmp_path)
+    store.add_position("VUAA", 1, 100.0)
+    store.replace_stocks([{"symbol": "VUAA", "price": 100.0, "type": "ETF"}])
+    monkeypatch.setattr(
+        "stonks.worker.load_page",
+        lambda *a, **k: (
+            _overview(
+                [
+                    {
+                        "url": "https://x/h",
+                        "title": "H",
+                        "source": "WSJ",
+                        "ago": "1h ago",
+                    }
+                ]
+            ),
+            1.0,
+        ),
+    )
+    _stub_discount_rate(monkeypatch)
+    _stub_largest_buys(monkeypatch)
+    monkeypatch.setattr(
+        "stonks.worker.fetch_rows",
+        lambda discount_rate=None: [{"symbol": "VUAA", "price": 100.0, "type": "ETF"}],
+    )
+
+    job()
+
+    assert [alert["kind"] for alert in store.get_alerts(unread_only=False)] == ["news"]
+    assert store.get_pending_news("VUAA") == []
+
+
+def test_job_releases_held_news_when_screener_fails(monkeypatch, tmp_path) -> None:
+    store = _real_store(monkeypatch, tmp_path)
+    store.add_position("GHOST", 1, 100.0)
+    monkeypatch.setattr(
+        "stonks.worker.load_page",
+        lambda *a, **k: (
+            _overview([{"url": "https://x/g", "title": "G"}]),
+            1.0,
+        ),
+    )
+    _stub_discount_rate(monkeypatch)
+    _stub_largest_buys(monkeypatch)
+    monkeypatch.setattr("stonks.worker.fetch_rows", lambda discount_rate=None: [])
+
+    job()
+
+    assert [alert["symbol"] for alert in store.get_alerts(unread_only=False)] == [
+        "GHOST"
+    ]
+    assert store.get_pending_news("GHOST") == []
 
 
 def test_sanity_checks_run_when_the_report_is_stale(monkeypatch) -> None:
