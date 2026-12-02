@@ -1463,6 +1463,16 @@ def render_screener_table() -> None:
     # cannot drift (worker updates and widget state no longer change which rows
     # a given page shows). The cache is invalidated when the query signature or
     # the underlying data snapshot changes.
+    query_key = json.dumps(
+        {
+            "filters": active_filters,
+            "search": search_query,
+            "sort_column": sort_column,
+            "sort_ascending": sort_ascending,
+        },
+        sort_keys=True,
+        default=str,
+    )
     cache_key = json.dumps(
         {
             "filters": active_filters,
@@ -1485,14 +1495,26 @@ def render_screener_table() -> None:
             page_size=100000,
         )
         all_rows, _, total_matching = query_result
+        # A worker sync changes the data but not the user's query: keep the
+        # current page instead of jumping back to page 1. A genuine query
+        # change (filters/search/sort) still resets to the first page.
+        if isinstance(cached, dict) and cached.get("query_key") == query_key:
+            preserved_page = int(current_page)
+        else:
+            preserved_page = 1
         st.session_state["_screener_cache"] = {
             "key": cache_key,
+            "query_key": query_key,
             "rows": all_rows,
             "total": total_matching,
             "warnings": list(query_result.warnings),
         }
-        st.session_state["current_page"] = 1
-        current_page = 1
+        # A new universe/query must not inherit a stale row selection.
+        st.session_state["selection_epoch"] = (
+            int(st.session_state.get("selection_epoch", 0)) + 1
+        )
+        st.session_state["current_page"] = preserved_page
+        current_page = preserved_page
     cached = st.session_state["_screener_cache"]
     all_rows = cached["rows"]
     total_matching = cached["total"]
@@ -1598,7 +1620,7 @@ def render_screener_table() -> None:
         height=_screener_table_height(row_count),
         on_select="rerun",
         selection_mode="single-row",
-        key=_table_key("screener_table"),
+        key=f"{_table_key('screener_table')}_p{int(current_page)}",
     )
     st.caption(
         "Row tint: :green[■ all five buy signals] · :blue[■ four] · "

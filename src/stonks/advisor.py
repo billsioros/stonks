@@ -49,6 +49,7 @@ _ADVISOR_HEADING = "🧠 AI report"
 _ADVISOR_PICK_COUNT_KEY = "advisor_pick_count"
 _ADVISOR_AUTO_PICK_COUNT_KEY = "advisor_auto_pick_count"
 _ADVISOR_GENERATE_KEY = "advisor_generate"
+_ADVISOR_GENERATE_ERROR_KEY = "advisor_generate_error"
 _DEFAULT_PICK_COUNT = 5
 _DEFAULT_AUTO_PICK_COUNT = True
 _MIN_PICK_COUNT = 1
@@ -513,7 +514,6 @@ def render_advisor_tab(store: SQLiteStore) -> None:
     count_slot = st.container()
     report_slot = st.container()
     table_slot = st.container()
-    controls_slot = st.container()
 
     with count_slot:
         auto_pick_count = bool(
@@ -539,12 +539,11 @@ def render_advisor_tab(store: SQLiteStore) -> None:
                     value=_DEFAULT_PICK_COUNT,
                 )
             )
-    with controls_slot:
-        clicked = st.button("✨ Generate recommendations", key=_ADVISOR_GENERATE_KEY)
 
-    error: str | None = None
-    if clicked:
-        error = _generate_advisor_report(
+    generate_error = st.session_state.get(_ADVISOR_GENERATE_ERROR_KEY)
+
+    def _generate_now() -> str | None:
+        err = _generate_advisor_report(
             store,
             candidates=candidates,
             pick_count=pick_count,
@@ -552,10 +551,46 @@ def render_advisor_tab(store: SQLiteStore) -> None:
             positions=positions,
             fingerprint=fingerprint,
         )
-        state = st.session_state.get(_ADVISOR_SCOPE_KEY)
+        if err:
+            st.session_state[_ADVISOR_GENERATE_ERROR_KEY] = err
+        else:
+            st.session_state.pop(_ADVISOR_GENERATE_ERROR_KEY, None)
+        return err
 
-    # Warn after Generate, so a successful refresh never pairs a stale banner
-    # with brand-new picks. Empty-pool early returns use `initial_stale`.
+    def _debug_prompt() -> str:
+        """Build the external-chatbot prompt fresh for this universe/count."""
+        return _build_advisor_prompt(
+            store,
+            candidates=candidates,
+            pick_count=pick_count,
+            positions=positions,
+        )
+
+    def _use_pasted_reply(raw: str) -> str | None:
+        return _apply_pasted_advisor_report(
+            raw=raw,
+            prompt_factory=_debug_prompt,
+            candidates=candidates,
+            pick_count=pick_count,
+            auto_pick_count=auto_pick_count,
+            fingerprint=fingerprint,
+        )
+
+    with report_slot:
+        report_view.render_advisor_report(
+            scope_key=_ADVISOR_SCOPE_KEY,
+            heading=_ADVISOR_HEADING,
+            generate_clicked=False,
+            generate_error=generate_error,
+            cap_warning=False,
+            prompt_factory=_debug_prompt,
+            paste_handler=_use_pasted_reply,
+            generate_now=_generate_now,
+            generate_label="✨ Generate recommendations",
+        )
+
+    # Re-read state after a possible generation so stale/picks reflect it.
+    state = st.session_state.get(_ADVISOR_SCOPE_KEY)
     stale = _is_stale(
         state,
         pick_count=pick_count,
@@ -563,9 +598,8 @@ def render_advisor_tab(store: SQLiteStore) -> None:
         fingerprint=fingerprint,
     )
     if stale:
-        with controls_slot:
+        with count_slot:
             st.warning(_STALE_MESSAGE)
-
     parsed = state.get("report") if isinstance(state, Mapping) else None
     # A stale result was generated for its own count mode/count, so keep showing
     # its picks instead of truncating them to the newly selected values.
@@ -602,39 +636,9 @@ def render_advisor_tab(store: SQLiteStore) -> None:
         and str(pick.symbol).strip().upper() in screener_symbols
         and pick.weight > 0
     )
-
-    def _debug_prompt() -> str:
-        """Build the external-chatbot prompt fresh for this universe/count."""
-        return _build_advisor_prompt(
-            store,
-            candidates=candidates,
-            pick_count=pick_count,
-            positions=positions,
-        )
-
-    def _use_pasted_reply(raw: str) -> str | None:
-        return _apply_pasted_advisor_report(
-            raw=raw,
-            prompt_factory=_debug_prompt,
-            candidates=candidates,
-            pick_count=pick_count,
-            auto_pick_count=auto_pick_count,
-            fingerprint=fingerprint,
-        )
-
-    # Cap application depends on the suggested weights, not on checkboxes, so
-    # the report at the top can show the same flag as the rail below it.
     cap_warning = build_what_if(holdings, picks, [True] * len(picks)).cap_applied
-    with report_slot:
-        report_view.render_advisor_report(
-            scope_key=_ADVISOR_SCOPE_KEY,
-            heading=_ADVISOR_HEADING,
-            generate_clicked=clicked,
-            generate_error=error,
-            cap_warning=cap_warning,
-            prompt_factory=_debug_prompt,
-            paste_handler=_use_pasted_reply,
-        )
+    if cap_warning:
+        st.warning(report.ADVISOR_CAP_WARNING)
 
     with table_slot:
         checked: list[bool] = []
@@ -686,14 +690,18 @@ def render_advisor_tab(store: SQLiteStore) -> None:
                 checked = prev_checked
             st.session_state[_ADVISOR_CHECKED_KEY] = checked
 
-    what_if = build_what_if(holdings, picks, checked)
-    _render_what_if(
-        store,
-        what_if,
-        row_by_symbol,
-        stale=stale,
-        any_checked=any(checked),
-    )
+    # Portfolio statistics and the what-if rail describe an advisor result, so
+    # they stay hidden until the AI has actually returned one. A stored report
+    # with no surviving picks still counts as a response.
+    if parsed is not None:
+        what_if = build_what_if(holdings, picks, checked)
+        _render_what_if(
+            store,
+            what_if,
+            row_by_symbol,
+            stale=stale,
+            any_checked=any(checked),
+        )
 
 
 def _current_pick_count() -> int:

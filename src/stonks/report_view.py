@@ -89,6 +89,8 @@ def render_advisor_report(
     cap_warning: bool = False,
     prompt_factory: Callable[[], str] | None = None,
     paste_handler: Callable[[str], str | None] | None = None,
+    generate_now: Callable[[], str | None] | None = None,
+    generate_label: str = "✨ Generate recommendations",
 ) -> None:
     """Drawer for the advisor result stored under `scope_key`.
 
@@ -103,10 +105,19 @@ def render_advisor_report(
     state = st.session_state.get(scope_key)
     state_prompt = state.get("prompt", "") if isinstance(state, dict) else ""
     shown_prompt = str(state_prompt or "")
-    with st.expander(heading, expanded=bool(state), key=f"{scope_key}-report"):
+    with st.expander(heading, expanded=True, key=f"{scope_key}-report"):
         st.caption(f"Model: {model}")
-        if generate_error:
-            st.error(generate_error)
+        generated_error: str | None = None
+        if generate_now is not None and st.button(
+            generate_label, key=f"{scope_key}-generate"
+        ):
+            generated_error = generate_now()
+        if generate_error or generated_error:
+            st.error(generate_error or generated_error)
+        # Re-read state after a possible generation so the report reflects it.
+        state = st.session_state.get(scope_key)
+        state_prompt = state.get("prompt", "") if isinstance(state, dict) else ""
+        shown_prompt = str(state_prompt or "")
         if isinstance(state, dict):
             parsed = state.get("report")
             if parsed is not None:
