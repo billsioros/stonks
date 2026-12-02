@@ -2,6 +2,25 @@
 
 <!-- version list -->
 
+## v2.14.0 (2026-12-02)
+
+### Code Style
+
+- Fold pipeline stats into the masthead
+  ([`a473bc7`](https://github.com/billsioros/stonks/commit/a473bc7f0ddfb31aa3c2deadbb329bdc034b6480))
+
+### Features
+
+- Buffer watchlist news before notifications
+  ([`97afbbf`](https://github.com/billsioros/stonks/commit/97afbbf4cad69af3b2a1714ba9c3ba3bf3d14418))
+
+- Release portfolio news immediately
+  ([`63bac93`](https://github.com/billsioros/stonks/commit/63bac93467b059565228d679b0da3a84654b5b08))
+
+- Show watchlist news only after price moves
+  ([`09c0455`](https://github.com/billsioros/stonks/commit/09c045580ca4a125ea9f764b805c4b3f6ecdf65f))
+
+
 ## v2.13.1 (2026-12-01)
 
 ### Bug Fixes
