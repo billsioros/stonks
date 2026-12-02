@@ -3,6 +3,7 @@
 Run with: streamlit run src/stonks/app.py
 """
 
+import json
 import logging
 import math
 import re
@@ -1456,19 +1457,53 @@ def render_screener_table() -> None:
     active_filters = st.session_state.get("active_filters", {})
     search_query = st.session_state.get("search_query", "")
     current_page = st.session_state.get("current_page", 1)
+    sort_ascending = st.session_state.get("sort_ascending", True)
 
-    result = store.get_stocks(
-        filters=active_filters,
-        search_query=search_query,
-        sort_column=sort_column,
-        sort_ascending=st.session_state.get("sort_ascending", True),
-        page=current_page,
-        page_size=page_size,
+    # Cache the full filtered/sorted universe for this query so page navigation
+    # cannot drift (worker updates and widget state no longer change which rows
+    # a given page shows). The cache is invalidated when the query signature or
+    # the underlying data snapshot changes.
+    cache_key = json.dumps(
+        {
+            "filters": active_filters,
+            "search": search_query,
+            "sort_column": sort_column,
+            "sort_ascending": sort_ascending,
+            "sync": store.get_metadata("last_successful_sync_at"),
+        },
+        sort_keys=True,
+        default=str,
     )
-    page_rows, total_pages, total_matching = result
+    cached = st.session_state.get("_screener_cache")
+    if not isinstance(cached, dict) or cached.get("key") != cache_key:
+        query_result = store.get_stocks(
+            filters=active_filters,
+            search_query=search_query,
+            sort_column=sort_column,
+            sort_ascending=sort_ascending,
+            page=1,
+            page_size=100000,
+        )
+        all_rows, _, total_matching = query_result
+        st.session_state["_screener_cache"] = {
+            "key": cache_key,
+            "rows": all_rows,
+            "total": total_matching,
+            "warnings": list(query_result.warnings),
+        }
+        st.session_state["current_page"] = 1
+        current_page = 1
+    cached = st.session_state["_screener_cache"]
+    all_rows = cached["rows"]
+    total_matching = cached["total"]
+    total_pages = max(1, (total_matching + page_size - 1) // page_size)
+    current_page = max(1, min(int(current_page), total_pages))
+    st.session_state["current_page"] = current_page
+    offset = (current_page - 1) * page_size
+    page_rows = all_rows[offset : offset + page_size]
 
-    if result.warnings:
-        st.warning("\n".join(f"⚠️ {warning}" for warning in result.warnings))
+    if cached.get("warnings"):
+        st.warning("\n".join(f"⚠️ {warning}" for warning in cached["warnings"]))
 
     if store.get_metadata("last_sync_status") == "failed":
         error = store.get_metadata("last_sync_error") or "unknown error"
@@ -1547,14 +1582,7 @@ def render_screener_table() -> None:
         display_df = display_df.style.apply(_tint_row, axis=1)  # type: ignore[assignment]
 
     # The report speaks for the whole filtered universe, not just this page.
-    report_rows, _, _ = store.get_stocks(
-        filters=active_filters,
-        search_query=search_query,
-        sort_column=sort_column,
-        sort_ascending=st.session_state.get("sort_ascending", True),
-        page=1,
-        page_size=max(total_matching, 1),
-    )
+    report_rows = list(all_rows)
     prompt = report.screener_report_prompt(
         report_rows, total_matching, active_filters, search_query, view_preset
     )
@@ -1612,12 +1640,8 @@ def render_screener_table() -> None:
                 st.session_state["current_page"] = total_pages
                 st.rerun()
 
-    full_rows, _, full_count = store.get_stocks(
-        filters=active_filters,
-        search_query=search_query,
-        page=1,
-        page_size=10000,
-    )
+    full_rows = all_rows
+    full_count = total_matching
     full_df = pd.DataFrame(full_rows)
     csv_data = full_df.to_csv(index=False).encode("utf-8")
     st.download_button(

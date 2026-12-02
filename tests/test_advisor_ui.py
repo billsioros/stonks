@@ -245,11 +245,13 @@ def test_advisor_table_shows_pick_columns(tmp_path, monkeypatch):
     table = next(item for item in editors if "Weight %" in item.value.columns)
     assert list(table.value.columns) == [
         "Select",
-        "Rank",
+        "Type",
         "Symbol",
         "Description",
         "Industry",
         "Weight %",
+        "Current %",
+        "New %",
         "Why",
         "Portfolio correlation",
         "Price",
@@ -433,7 +435,7 @@ def test_pick_count_change_marks_stale_disables_handoff_and_keeps_picks(
         button for button in at.button if button.label == "🧪 Send to backtest"
     )
     assert stale.proto.disabled
-    assert len(_editor_table(at).value) == 3
+    assert len(_editor_table(at).value) == 5
 
 
 def test_sort_change_alone_does_not_mark_results_stale(tmp_path, monkeypatch):
@@ -515,7 +517,9 @@ def test_pasted_advisor_reply_drives_table_and_handoff_without_provider(
     assert not at.exception, at.exception
     assert any("🧠 AI report" in str(e.label) for e in at.expander)
     assert [row["Symbol"] for row in _editor_table(at).value.to_dict("records")] == [
-        "AAA"
+        "HLD",
+        "AAA",
+        "Total",
     ]
     state = at.session_state["advisor-llm-report"]
     assert [pick.symbol for pick in state["report"].picks] == ["AAA"]

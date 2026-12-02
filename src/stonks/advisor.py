@@ -59,13 +59,20 @@ _STALE_MESSAGE = (
     "⚠️ Advisor results are stale: filters, search, or pick count changed. "
     "Press ✨ Generate recommendations to refresh."
 )
-_ADVISOR_COLUMNS: tuple[str, ...] = (
+_ADVISOR_TABLE_KEY = "advisor_picks_table"
+_ADVISOR_BACKTEST_KEY = "advisor_send_backtest"
+_ADVISOR_CHECKED_KEY = "advisor_checked_picks"
+_MISSING = "—"
+
+_MERGED_COLUMNS: tuple[str, ...] = (
     "Select",
-    "Rank",
+    "Type",
     "Symbol",
     "Description",
     "Industry",
     "Weight %",
+    "Current %",
+    "New %",
     "Why",
     "Portfolio correlation",
     "Price",
@@ -73,9 +80,6 @@ _ADVISOR_COLUMNS: tuple[str, ...] = (
     "PT upside %",
     "DCF upside %",
 )
-_ADVISOR_TABLE_KEY = "advisor_picks_table"
-_ADVISOR_BACKTEST_KEY = "advisor_send_backtest"
-_MISSING = "—"
 
 
 @dataclass(frozen=True)
@@ -262,26 +266,60 @@ def _factor_text(value: float | None) -> str:
     return _MISSING if number is None else f"{number:+.2f}"
 
 
-def _advisor_table_rows(
+def _merged_advisor_rows(
     store: SQLiteStore,
     picks: Sequence[AdvisorPick],
     row_by_symbol: Mapping[str, Mapping[str, Any]],
     summary: PortfolioSummary,
     positions: list[dict[str, Any]],
+    what_if: WhatIfResult,
+    checked: Sequence[bool],
 ) -> list[dict[str, Any]]:
-    """One ranked, display-only row per pick, with locally computed numbers."""
+    """One table combining existing positions and advisor picks.
+
+    Existing positions, new picks and a total row share a single frame so the
+    before/after allocation sits beside the pick details. ``checked`` controls
+    the Select state for pick rows (existing positions and the total row are
+    never selectable).
+    """
     rows: list[dict[str, Any]] = []
-    for rank, pick in enumerate(picks, start=1):
-        row = row_by_symbol.get(str(pick.symbol).strip().upper(), {})
-        correlation = portfolio_correlation(store, pick.symbol, summary, positions)
+    after_by_symbol = dict(zip(what_if.after_symbols, what_if.after_weights))
+
+    for symbol, current_weight in zip(what_if.current_symbols, what_if.current_weights):
+        row = row_by_symbol.get(str(symbol).strip().upper(), {})
         rows.append(
             {
-                "Select": True,
-                "Rank": rank,
+                "Select": False,
+                "Type": "Existing position",
+                "Symbol": symbol,
+                "Description": _text(row.get("description")),
+                "Industry": _text(row.get("industry")),
+                "Weight %": _MISSING,
+                "Current %": f"{current_weight:.1f}%",
+                "New %": f"{after_by_symbol.get(symbol, current_weight):.1f}%",
+                "Why": _MISSING,
+                "Portfolio correlation": _MISSING,
+                "Price": _number_text(row.get("price")),
+                "P/E": _number_text(row.get("pe_ratio")),
+                "PT upside %": _percent_text(row.get("pt_upside_pct")),
+                "DCF upside %": _percent_text(row.get("dcf_upside_pct")),
+            }
+        )
+
+    for index, pick in enumerate(picks):
+        row = row_by_symbol.get(str(pick.symbol).strip().upper(), {})
+        correlation = portfolio_correlation(store, pick.symbol, summary, positions)
+        new_weight = after_by_symbol.get(str(pick.symbol).strip().upper(), pick.weight)
+        rows.append(
+            {
+                "Select": bool(checked[index]) if index < len(checked) else True,
+                "Type": "New pick",
                 "Symbol": pick.symbol,
                 "Description": _text(row.get("description")),
                 "Industry": _text(row.get("industry")),
                 "Weight %": _percent_text(pick.weight),
+                "Current %": _MISSING,
+                "New %": f"{new_weight:.1f}%",
                 "Why": _text(pick.reason),
                 "Portfolio correlation": _correlation_text(correlation),
                 "Price": _number_text(row.get("price")),
@@ -290,6 +328,25 @@ def _advisor_table_rows(
                 "DCF upside %": _percent_text(row.get("dcf_upside_pct")),
             }
         )
+
+    rows.append(
+        {
+            "Select": False,
+            "Type": "Total",
+            "Symbol": "Total",
+            "Description": _MISSING,
+            "Industry": _MISSING,
+            "Weight %": _MISSING,
+            "Current %": "100.0%",
+            "New %": "100.0%",
+            "Why": _MISSING,
+            "Portfolio correlation": _MISSING,
+            "Price": _MISSING,
+            "P/E": _MISSING,
+            "PT upside %": _MISSING,
+            "DCF upside %": _MISSING,
+        }
+    )
     return rows
 
 
@@ -333,58 +390,11 @@ def _render_what_if(
     if what_if.current_total <= 0:
         st.warning("Add a priced portfolio to use what-if")
     else:
-        after_by_symbol = dict(zip(what_if.after_symbols, what_if.after_weights))
-        current_by_symbol = dict(zip(what_if.current_symbols, what_if.current_weights))
-        allocation_rows: list[dict[str, Any]] = []
-        for symbol, current_weight in zip(
-            what_if.current_symbols, what_if.current_weights
-        ):
-            allocation_rows.append(
-                {
-                    "Symbol": symbol,
-                    "Type": "Existing position",
-                    "Current %": f"{current_weight:.1f}%",
-                    "New %": f"{after_by_symbol.get(symbol, current_weight):.1f}%",
-                }
-            )
-        for symbol, new_weight in zip(what_if.after_symbols, what_if.after_weights):
-            if symbol in current_by_symbol:
-                continue
-            allocation_rows.append(
-                {
-                    "Symbol": symbol,
-                    "Type": "New pick",
-                    "Current %": "—",
-                    "New %": f"{new_weight:.1f}%",
-                }
-            )
-        allocation_rows.append(
-            {
-                "Symbol": "Total",
-                "Type": "",
-                "Current %": "100.0%",
-                "New %": "100.0%",
-            }
-        )
-        st.dataframe(
-            pd.DataFrame(allocation_rows),
-            hide_index=True,
-            width="stretch",
-        )
         st.markdown(
             f"**Portfolio total** · before ${what_if.current_total:,.2f} → "
             f"after ${what_if.after_total:,.2f} "
             f"(+${what_if.added_cash:,.2f} implied cash)"
         )
-        top = sorted(
-            zip(what_if.after_symbols, what_if.after_weights),
-            key=lambda pair: pair[1],
-            reverse=True,
-        )[:3]
-        if top:
-            holdings = ", ".join(f"{symbol} {weight:.1f}%" for symbol, weight in top)
-            st.markdown(f"**Top holdings** · {holdings}")
-            st.markdown(f"**Largest weight** · {top[0][0]} {top[0][1]:.1f}%")
 
         before_factor = portfolio_correlation_factor(
             store, list(what_if.current_symbols), list(what_if.current_weights)
@@ -406,15 +416,13 @@ def _render_what_if(
         after = _industry_weights(
             what_if.after_symbols, what_if.after_weights, industry_by_symbol
         )
-        lines = ["| Industry | Before | After |", "| --- | ---: | ---: |"]
-        for industry in sorted(set(before) | set(after)):
-            label = industry.replace("|", "\\|")
-            lines.append(
-                f"| {label} | {before.get(industry, 0.0):.1f}% | "
-                f"{after.get(industry, 0.0):.1f}% |"
-            )
         st.markdown("**Industry weights**")
-        st.markdown("\n".join(lines))
+        industry_lines = [
+            f"{industry}: {before.get(industry, 0.0):.1f}% → "
+            f"{after.get(industry, 0.0):.1f}%"
+            for industry in sorted(set(before) | set(after))
+        ]
+        st.markdown("; ".join(industry_lines))
 
     if what_if.cap_applied:
         st.warning(report.ADVISOR_CAP_WARNING)
@@ -636,15 +644,29 @@ def render_advisor_tab(store: SQLiteStore) -> None:
                     f"⚠️ marks correlation at or above "
                     f"{HIGH_CORRELATION_THRESHOLD:.2f} with the portfolio."
                 )
-            disabled = [column for column in _ADVISOR_COLUMNS if column != "Select"]
+            prev_checked_raw = st.session_state.get(_ADVISOR_CHECKED_KEY)
+            if not isinstance(prev_checked_raw, list) or len(prev_checked_raw) != len(
+                picks
+            ):
+                prev_checked = [True] * len(picks)
+            else:
+                prev_checked = [bool(value) for value in prev_checked_raw]
+            what_if_preview = build_what_if(holdings, picks, prev_checked)
+            disabled = [column for column in _MERGED_COLUMNS if column != "Select"]
             if stale:
-                disabled.append("Select")
+                disabled = list(_MERGED_COLUMNS)
             edited = st.data_editor(
                 pd.DataFrame(
-                    _advisor_table_rows(
-                        store, picks, row_by_symbol, summary, positions
+                    _merged_advisor_rows(
+                        store,
+                        picks,
+                        row_by_symbol,
+                        summary,
+                        positions,
+                        what_if_preview,
+                        prev_checked,
                     ),
-                    columns=list(_ADVISOR_COLUMNS),
+                    columns=list(_MERGED_COLUMNS),
                 ),
                 column_config={
                     "Select": st.column_config.CheckboxColumn("Select", default=True)
@@ -654,7 +676,15 @@ def render_advisor_tab(store: SQLiteStore) -> None:
                 width="stretch",
                 key=_ADVISOR_TABLE_KEY,
             )
-            checked = [bool(value) for value in edited["Select"]]
+            pick_symbols = {str(pick.symbol).strip().upper() for pick in picks}
+            checked = [
+                bool(row.get("Select"))
+                for row in edited.to_dict("records")
+                if str(row.get("Symbol") or "").strip().upper() in pick_symbols
+            ]
+            if len(checked) != len(picks):
+                checked = prev_checked
+            st.session_state[_ADVISOR_CHECKED_KEY] = checked
 
     what_if = build_what_if(holdings, picks, checked)
     _render_what_if(
