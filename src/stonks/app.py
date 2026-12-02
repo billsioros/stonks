@@ -1076,6 +1076,10 @@ def render_header(store: SQLiteStore) -> None:
     sync_info["last_successful_sync_at"] = store.get_metadata("last_successful_sync_at")
     sync_info["last_sync_error"] = store.get_metadata("last_sync_error")
     sync_info["next_sync_at"] = store.get_metadata("next_sync_at")
+    sync_info["last_gurufocus_success_at"] = store.get_metadata(
+        "last_gurufocus_success_at"
+    )
+    sync_info["last_gurufocus_error"] = store.get_metadata("last_gurufocus_error")
     badges = (
         live_sync_state(sync_info),
         sanity.compatibility(sanity.load_report(store)),
@@ -1579,7 +1583,7 @@ def render_screener_table() -> None:
             color = tint_colors[int(row.name)]
             return [f"background-color: {color}" if color else ""] * len(row)
 
-        display_df = display_df.style.apply(_tint_row, axis=1)  # type: ignore[assignment]
+        display_df = display_df.style.apply(_tint_row, axis=1)
 
     # The report speaks for the whole filtered universe, not just this page.
     report_rows, _, _ = store.get_stocks(

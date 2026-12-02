@@ -2,6 +2,7 @@
 
 import json
 import logging
+import os
 import random
 import sqlite3
 import time
@@ -40,7 +41,7 @@ NEWS_ALERTS_PER_SYNC = 3
 
 # GuruFocus is a reference site, not the primary provider: refresh only the
 # symbols in the app's default screen so a sync stays bounded.
-GURUFOCUS_MAX_SYMBOLS = 100
+GURUFOCUS_MAX_SYMBOLS = int(os.getenv("GURUFOCUS_MAX_SYMBOLS", "100"))
 GuruFetch = Callable[[Sequence[str]], dict[str, gurufocus.GuruFocusValues]]
 
 # A failed run retries quickly, then eases off; success restores the normal cadence.
@@ -91,7 +92,10 @@ def _restore_gurufocus_values(
 ) -> None:
     """Reapply published values and recompute upsides against the fresh price."""
     for row in rows:
-        carried = snapshot.get(row.get("symbol"))
+        symbol = row.get("symbol")
+        if not isinstance(symbol, str):
+            continue
+        carried = snapshot.get(symbol)
         if not carried:
             continue
         for fair_field, upside_field in _FAIR_VALUE_UPSIDE_FIELDS.items():
@@ -267,11 +271,24 @@ def enrich_gurufocus_values(
         return 0
     try:
         fetched = fetch(list(by_symbol))
-    except Exception:
+    except Exception as exc:
         logger.exception("GuruFocus reference fetch failed")
+        try:
+            store.save_metadata(
+                "last_gurufocus_error", f"GuruFocus reference fetch failed: {exc}"
+            )
+        except Exception:
+            logger.exception("GuruFocus health metadata could not be saved")
         return 0
     updated = 0
+    usable_values = False
     for symbol, values in fetched.items():
+        if (
+            values.dcf_fair_value is not None
+            or values.lynch_fair_value is not None
+            or values.eps_growth_10y_pct is not None
+        ):
+            usable_values = True
         row = by_symbol.get(symbol)
         if row is None:
             continue
@@ -280,6 +297,17 @@ def enrich_gurufocus_values(
             continue
         store.save_stock(symbol, updated_row)
         updated += 1
+    try:
+        if usable_values:
+            store.save_metadata("last_gurufocus_success_at", str(_now()))
+            store.save_metadata("last_gurufocus_error", "")
+        else:
+            store.save_metadata(
+                "last_gurufocus_error",
+                "GuruFocus returned no usable fair values",
+            )
+    except Exception:
+        logger.exception("GuruFocus health metadata could not be saved")
     return updated
 
 
@@ -320,7 +348,10 @@ def _next_sync_delay(default: float | None = None) -> float:
     """Time left until the recorded next attempt, or a fallback delay."""
     fallback = WORKER_INTERVAL_MINUTES * 60 if default is None else default
     try:
-        next_at = float(SQLiteStore().get_metadata("next_sync_at"))
+        raw_next = SQLiteStore().get_metadata("next_sync_at")
+        if raw_next is None:
+            return fallback
+        next_at = float(raw_next)
     except (OSError, sqlite3.Error, TypeError, ValueError):
         return fallback
     return min(max(0.0, next_at - _now()), WORKER_INTERVAL_MINUTES * 60)
