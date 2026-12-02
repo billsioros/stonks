@@ -309,10 +309,10 @@ def test_fetch_watched_news_only_reports_unseen_links(monkeypatch, tmp_path):
     assert fetch_watched_news(store, ["AAA"]) == 2
     assert fetch_watched_news(store, ["AAA"]) == 0
 
-    news = {a["dedupe_key"]: a for a in store.get_alerts() if a["kind"] == "news"}
-    assert set(news) == {"AAA:news:https://x/a", "AAA:news:https://x/b"}
-    assert news["AAA:news:https://x/a"]["severity"] == "info"
-    assert news["AAA:news:https://x/a"]["detail"] == "WSJ · 1 hour ago"
+    pending = {item["dedupe_key"]: item for item in store.get_pending_news("AAA")}
+    assert set(pending) == {"AAA:news:https://x/a", "AAA:news:https://x/b"}
+    assert pending["AAA:news:https://x/a"]["detail"] == "WSJ · 1 hour ago"
+    assert store.get_alerts(unread_only=False) == []
 
 
 def test_fetch_watched_news_caps_per_sync(monkeypatch, tmp_path):
@@ -338,7 +338,220 @@ def test_fetch_watched_news_skips_unreachable_symbols(monkeypatch, tmp_path):
     monkeypatch.setattr("stonks.worker.load_page", lambda *a, **k: (None, None))
 
     assert fetch_watched_news(store, ["ZZZZ"]) == 0
+    assert store.get_pending_news("ZZZZ") == []
     assert store.get_alerts(unread_only=False) == []
+
+
+def test_job_alerts_held_etf_news_immediately(monkeypatch, tmp_path) -> None:
+    store = _real_store(monkeypatch, tmp_path)
+    store.add_position("VUAA", 1, 100.0)
+    store.replace_stocks([{"symbol": "VUAA", "price": 100.0, "type": "ETF"}])
+    monkeypatch.setattr(
+        "stonks.worker.load_page",
+        lambda *a, **k: (
+            _overview(
+                [
+                    {
+                        "url": "https://x/h",
+                        "title": "H",
+                        "source": "WSJ",
+                        "ago": "1h ago",
+                    }
+                ]
+            ),
+            1.0,
+        ),
+    )
+    _stub_discount_rate(monkeypatch)
+    _stub_largest_buys(monkeypatch)
+    monkeypatch.setattr(
+        "stonks.worker.fetch_rows",
+        lambda discount_rate=None: [{"symbol": "VUAA", "price": 100.0, "type": "ETF"}],
+    )
+
+    job()
+
+    assert [alert["kind"] for alert in store.get_alerts(unread_only=False)] == ["news"]
+    assert store.get_pending_news("VUAA") == []
+
+
+def test_job_releases_held_news_when_screener_fails(monkeypatch, tmp_path) -> None:
+    store = _real_store(monkeypatch, tmp_path)
+    store.add_position("GHOST", 1, 100.0)
+    monkeypatch.setattr(
+        "stonks.worker.load_page",
+        lambda *a, **k: (
+            _overview([{"url": "https://x/g", "title": "G"}]),
+            1.0,
+        ),
+    )
+    _stub_discount_rate(monkeypatch)
+    _stub_largest_buys(monkeypatch)
+    monkeypatch.setattr("stonks.worker.fetch_rows", lambda discount_rate=None: [])
+
+    job()
+
+    assert [alert["symbol"] for alert in store.get_alerts(unread_only=False)] == [
+        "GHOST"
+    ]
+    assert store.get_pending_news("GHOST") == []
+
+
+def test_job_buffers_watchlist_news_until_a_price_move(monkeypatch, tmp_path) -> None:
+    store = _real_store(monkeypatch, tmp_path)
+    store.add_to_watchlist("AAA")
+    store.replace_stocks([{"symbol": "AAA", "price": 100.0}])
+    store.save_metadata(
+        "daily_move_baselines",
+        json.dumps({"day": "2026-11-25", "prices": {"AAA": 100.0}}),
+    )
+    monkeypatch.setattr(alerts, "day_bucket", lambda *a, **k: "2026-11-25")
+    monkeypatch.setattr(
+        "stonks.worker.load_page",
+        lambda *a, **k: (_overview([{"url": "https://x/a", "title": "A"}]), 1.0),
+    )
+    _stub_discount_rate(monkeypatch)
+    _stub_largest_buys(monkeypatch)
+
+    monkeypatch.setattr(
+        "stonks.worker.fetch_rows",
+        lambda discount_rate=None: [{"symbol": "AAA", "price": 103.0}],
+    )
+    job()
+    assert store.get_alerts(unread_only=False) == []
+    assert len(store.get_pending_news("AAA")) == 1
+
+    monkeypatch.setattr(
+        "stonks.worker.fetch_rows",
+        lambda discount_rate=None: [{"symbol": "AAA", "price": 106.0}],
+    )
+    job()
+    assert sorted(alert["kind"] for alert in store.get_alerts(unread_only=False)) == [
+        "daily_move_up",
+        "news",
+    ]
+    assert store.get_pending_news("AAA") == []
+
+
+def test_job_does_not_release_stale_watchlist_news(monkeypatch, tmp_path) -> None:
+    store = _real_store(monkeypatch, tmp_path)
+    store.add_to_watchlist("AAA")
+    store.replace_stocks([{"symbol": "AAA", "price": 100.0}])
+    store.save_metadata(
+        "daily_move_baselines",
+        json.dumps({"day": "2026-11-25", "prices": {"AAA": 100.0}}),
+    )
+    store.add_news_item(
+        "AAA",
+        "https://x/old",
+        "Old",
+        None,
+        "AAA:news:https://x/old",
+        worker._now() - 73 * 3600,
+    )
+    monkeypatch.setattr(alerts, "day_bucket", lambda *a, **k: "2026-11-25")
+    monkeypatch.setattr("stonks.worker.fetch_watched_news", lambda *a, **k: 0)
+    _stub_discount_rate(monkeypatch)
+    _stub_largest_buys(monkeypatch)
+    monkeypatch.setattr(
+        "stonks.worker.fetch_rows",
+        lambda discount_rate=None: [{"symbol": "AAA", "price": 106.0}],
+    )
+
+    job()
+
+    assert [alert["kind"] for alert in store.get_alerts(unread_only=False)] == [
+        "daily_move_up"
+    ]
+    assert [item["title"] for item in store.get_pending_news("AAA")] == ["Old"]
+
+
+def test_job_treats_watchlisted_holding_as_held_for_news(monkeypatch, tmp_path) -> None:
+    store = _real_store(monkeypatch, tmp_path)
+    store.add_to_watchlist("AAA")
+    store.add_position("AAA", 1, 100.0)
+    store.replace_stocks([{"symbol": "AAA", "price": 100.0}])
+    store.add_news_item("AAA", "https://x/a", "A", None, "AAA:news:https://x/a")
+    monkeypatch.setattr("stonks.worker.fetch_watched_news", lambda *a, **k: 0)
+    _stub_discount_rate(monkeypatch)
+    _stub_largest_buys(monkeypatch)
+    monkeypatch.setattr(
+        "stonks.worker.fetch_rows",
+        lambda discount_rate=None: [{"symbol": "AAA", "price": 100.0}],
+    )
+
+    job()
+
+    assert [alert["kind"] for alert in store.get_alerts(unread_only=False)] == ["news"]
+    assert store.get_pending_news("AAA") == []
+
+
+def test_job_releases_news_while_price_remains_moved(monkeypatch, tmp_path) -> None:
+    store = _real_store(monkeypatch, tmp_path)
+    store.add_to_watchlist("AAA")
+    store.replace_stocks([{"symbol": "AAA", "price": 100.0}])
+    store.save_metadata(
+        "daily_move_baselines",
+        json.dumps({"day": "2026-11-25", "prices": {"AAA": 100.0}}),
+    )
+    monkeypatch.setattr(alerts, "day_bucket", lambda *a, **k: "2026-11-25")
+    monkeypatch.setattr("stonks.worker.fetch_watched_news", lambda *a, **k: 0)
+    _stub_discount_rate(monkeypatch)
+    _stub_largest_buys(monkeypatch)
+    monkeypatch.setattr(
+        "stonks.worker.fetch_rows",
+        lambda discount_rate=None: [{"symbol": "AAA", "price": 106.0}],
+    )
+
+    job()
+    assert [alert["kind"] for alert in store.get_alerts(unread_only=False)] == [
+        "daily_move_up"
+    ]
+
+    store.add_news_item("AAA", "https://x/a", "A", None, "AAA:news:https://x/a")
+    job()
+
+    assert [alert["kind"] for alert in store.get_alerts(unread_only=False)] == [
+        "news",
+        "daily_move_up",
+    ]
+    assert store.get_pending_news("AAA") == []
+
+
+def test_job_caps_news_released_per_move(monkeypatch, tmp_path) -> None:
+    store = _real_store(monkeypatch, tmp_path)
+    store.add_to_watchlist("AAA")
+    store.replace_stocks([{"symbol": "AAA", "price": 100.0}])
+    store.save_metadata(
+        "daily_move_baselines",
+        json.dumps({"day": "2026-11-25", "prices": {"AAA": 100.0}}),
+    )
+    for index in range(6):
+        store.add_news_item(
+            "AAA",
+            f"https://x/{index}",
+            f"T{index}",
+            None,
+            f"AAA:news:https://x/{index}",
+        )
+    monkeypatch.setattr(alerts, "day_bucket", lambda *a, **k: "2026-11-25")
+    monkeypatch.setattr("stonks.worker.fetch_watched_news", lambda *a, **k: 0)
+    _stub_discount_rate(monkeypatch)
+    _stub_largest_buys(monkeypatch)
+    monkeypatch.setattr(
+        "stonks.worker.fetch_rows",
+        lambda discount_rate=None: [{"symbol": "AAA", "price": 106.0}],
+    )
+
+    job()
+
+    news = [
+        alert
+        for alert in store.get_alerts(unread_only=False)
+        if alert["kind"] == "news"
+    ]
+    assert len(news) == 5
+    assert len(store.get_pending_news("AAA")) == 1
 
 
 def test_sanity_checks_run_when_the_report_is_stale(monkeypatch) -> None:

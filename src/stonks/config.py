@@ -16,6 +16,10 @@ WORKER_INTERVAL_MINUTES = 15
 # A sync counts as live for two worker intervals: one missed run is tolerated,
 # two consecutive misses mean the worker is no longer keeping up.
 SYNC_ACTIVE_WINDOW_MINUTES = 2 * WORKER_INTERVAL_MINUTES
+# Watchlist-only headlines stay buffered this long so a move can explain them.
+WATCHLIST_NEWS_LOOKBACK_HOURS = 72
+# A real move should not bury every other alert under old headlines.
+WATCHLIST_NEWS_MAX_RELEASED_PER_MOVE = 5
 
 # ── Screener defaults ───────────────────────────────────────────────
 DEFAULT_PAGE_SIZE: int = 25

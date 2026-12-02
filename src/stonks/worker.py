@@ -10,7 +10,12 @@ from typing import Any
 
 from stonks import alerts, gurufocus, sanity
 from stonks.alerts import buy_opportunity_alerts, daily_move_alerts, evaluate_alerts
-from stonks.config import DATA_DIR, WORKER_INTERVAL_MINUTES
+from stonks.config import (
+    DATA_DIR,
+    WATCHLIST_NEWS_LOOKBACK_HOURS,
+    WATCHLIST_NEWS_MAX_RELEASED_PER_MOVE,
+    WORKER_INTERVAL_MINUTES,
+)
 from stonks.detail import load_page
 from stonks.detail_parse import parse_overview
 from stonks.hedgefollow import (
@@ -140,7 +145,7 @@ def _record_daily_move_alerts(
     watched: set[str],
     rows: list[dict[str, Any]],
     previous: dict[str, dict[str, Any]] | None = None,
-) -> int:
+) -> tuple[int, set[str]]:
     """Record 5% moves from each watched symbol's first price of the day."""
     day = alerts.day_bucket()
     try:
@@ -174,16 +179,17 @@ def _record_daily_move_alerts(
             alert.dedupe_key,
         ):
             inserted += 1
-    return inserted
+    return inserted, {alert.symbol for alert in fired}
 
 
 def fetch_watched_news(store: SQLiteStore, symbols: list[str]) -> int:
-    """Record unseen StockAnalysis headlines for the watched symbols.
+    """Buffer unseen StockAnalysis headlines for the watched symbols.
 
     The overview payload is already cached for the detail page, so this reuses
-    it instead of hitting the provider once per symbol per sync.
+    it instead of hitting the provider once per symbol per sync. Headlines are
+    released later by ``_release_pending_news`` once the symbol qualifies.
     """
-    inserted = 0
+    captured = 0
     for symbol in symbols:
         payload, _ = load_page(store, symbol, "overview")
         if not payload:
@@ -197,16 +203,46 @@ def fetch_watched_news(store: SQLiteStore, symbols: list[str]) -> int:
             detail = " · ".join(
                 part for part in (article.get("source"), article.get("ago")) if part
             )
-            if store.add_alert(
+            if store.add_news_item(
                 symbol,
-                "news",
-                "info",
+                str(url),
                 str(title),
                 detail or None,
                 f"{symbol}:news:{url}",
             ):
-                inserted += 1
-    return inserted
+                captured += 1
+    return captured
+
+
+def _release_pending_news(
+    store: SQLiteStore,
+    symbols: set[str],
+    *,
+    lookback_hours: float = WATCHLIST_NEWS_LOOKBACK_HOURS,
+    limit_per_symbol: int | None = WATCHLIST_NEWS_MAX_RELEASED_PER_MOVE,
+) -> int:
+    """Turn recent buffered headlines for the given symbols into alerts."""
+    if not symbols:
+        return 0
+    since = _now() - lookback_hours * 3600
+    released = 0
+    for symbol in sorted(symbols):
+        pending = store.get_pending_news(symbol, since=since, limit=limit_per_symbol)
+        if not pending:
+            continue
+        ids = [int(item["id"]) for item in pending]
+        for item in pending:
+            if store.add_alert(
+                symbol,
+                "news",
+                "info",
+                str(item["title"]),
+                item["detail"],
+                str(item["dedupe_key"]),
+            ):
+                released += 1
+        store.mark_news_released(ids)
+    return released
 
 
 def enrich_gurufocus_values(
@@ -321,6 +357,7 @@ def job() -> None:
         store.save_metadata("next_sync_at", str(_now() + WORKER_INTERVAL_MINUTES * 60))
         # Alerts are transient; nothing older than the retention window is useful.
         store.prune_alerts()
+        store.prune_news()
         held = set(store.get_position_symbols())
         stored = _watched_rows(store, set(store.get_monitored_symbols()))
         gurufocus_snapshot = _gurufocus_snapshot(store)
@@ -330,10 +367,14 @@ def job() -> None:
             if is_stock_row(row) or symbol in held
         }
         previous = {symbol: stored[symbol] for symbol in priced}
-        news_symbols = sorted((set(store.get_watchlist_symbols()) & priced) | held)
+        watch_only = set(store.get_watchlist_symbols()) - held
+        news_symbols = sorted((watch_only & priced) | held)
         # Headlines come from the cached overview page, not the screener
         # snapshot, so a failed refresh must not starve news alerts.
         news = fetch_watched_news(store, news_symbols)
+        # Holdings keep today's immediate behavior. Release before the price
+        # fetch so a screener failure cannot swallow portfolio headlines.
+        released_news = _release_pending_news(store, held)
 
         try:
             discount_rate = current_discount_rate()
@@ -404,14 +445,19 @@ def job() -> None:
                 alert.dedupe_key,
             ):
                 buy_opps += 1
-        daily_moves = _record_daily_move_alerts(store, priced, rows, previous)
+        daily_moves, moved_symbols = _record_daily_move_alerts(
+            store, priced, rows, previous
+        )
+        released_news += _release_pending_news(store, watch_only & moved_symbols)
         if daily_moves:
             logger.info("🔔 %s daily-move alerts", daily_moves)
-        if changed or news or buy_opps:
+        if changed or news or released_news or buy_opps:
             logger.info(
-                "🔔 %s change alerts, %s news alerts, %s buy-opportunity alerts",
+                "🔔 %s change alerts, %s news captured, %s news released, "
+                "%s buy-opportunity alerts",
                 changed,
                 news,
+                released_news,
                 buy_opps,
             )
 
