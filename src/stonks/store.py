@@ -167,10 +167,15 @@ class SQLiteStore:
         self._init_db()
 
     def _connect(self) -> sqlite3.Connection:
-        return sqlite3.connect(str(self._db_path))
+        # The app and worker share one database: wait for a concurrent writer
+        # instead of committing through it. WAL is enabled once in _init_db.
+        return sqlite3.connect(str(self._db_path), timeout=30.0)
 
     def _init_db(self) -> None:
         with self._connect() as conn:
+            # WAL lets readers keep working while the worker writes a snapshot,
+            # and avoids rollback-journal races between the two processes.
+            conn.execute("PRAGMA journal_mode=WAL")
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS saved_screens (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,

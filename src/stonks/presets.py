@@ -18,7 +18,11 @@ def default_screen() -> dict[str, Any]:
     (36 symbols at the time of writing).
     """
     preset = next(
-        (screen for screen in POPULAR_SCREENS if "Quality Screen" in screen["name"]),
+        (
+            screen
+            for screen in POPULAR_SCREENS
+            if "Long-Horizon Quality" in screen["name"]
+        ),
         POPULAR_SCREENS[0],
     )
     return {
@@ -32,7 +36,7 @@ def default_screen() -> dict[str, Any]:
 
 POPULAR_SCREENS: list[dict[str, Any]] = [
     {
-        "name": "💎 The Quality Screen",
+        "name": "💎 Long-Horizon Quality",
         "description": "Premium stocks with high ROIC, high margins, and strong FCF growth",
         "filters": {
             "roic_5y_avg_pct": {"min": 10},
@@ -56,6 +60,26 @@ POPULAR_SCREENS: list[dict[str, Any]] = [
         "view_preset": "Quality",
         "sort_column": "ev_to_ebitda",
         "sort_ascending": True,
+    },
+    {
+        "name": "⚡ Short-Horizon Quality",
+        "description": "Younger and shorter-history compounders with strong current margins, returns, and cash generation",
+        # Current/TTM metrics only: no 5Y/10Y/15Y columns, which younger
+        # listings and recent spin-offs lack and numeric filters would exclude.
+        "filters": {
+            "gross_margin_pct": {"min": 35},
+            "operating_margin_pct": {"min": 12},
+            "roic_pct": {"min": 12},
+            "roe_pct": {"min": 15},
+            "fcf_margin_pct": {"min": 5},
+            "free_cash_flow": {"min": 1},
+            "net_income": {"min": 1},
+            "debt_to_equity": {"max": 1.0},
+            "current_ratio": {"min": 1.0},
+        },
+        "view_preset": "Quality",
+        "sort_column": "roic_pct",
+        "sort_ascending": False,
     },
     {
         "name": "🏆 Quality Compounders",

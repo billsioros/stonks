@@ -15,6 +15,16 @@ def store(tmp_path: Path) -> SQLiteStore:
     return SQLiteStore(db_path=tmp_path / "test.db")
 
 
+def test_connections_use_wal_and_wait_for_concurrent_writers(
+    tmp_path: Path,
+) -> None:
+    """The app and worker share one database, so readers must not block writes."""
+    store = SQLiteStore(db_path=tmp_path / "test.db")
+    with store._connect() as conn:
+        assert conn.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+        assert conn.execute("PRAGMA busy_timeout").fetchone()[0] >= 30_000
+
+
 def test_is_stock_row_accepts_missing_type_and_rejects_funds() -> None:
     assert store_module.is_stock_row({"type": None}) is True
     assert store_module.is_stock_row({"type": "  "}) is True
