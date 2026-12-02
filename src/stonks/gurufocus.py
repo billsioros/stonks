@@ -19,7 +19,7 @@ import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from time import sleep
-from typing import Any
+from typing import Any, Protocol
 
 import httpx
 
@@ -58,6 +58,16 @@ _CHALLENGE_MARKERS = (
     "cf-challenge",
     "cloudflare",
 )
+
+
+class PageLoader(Protocol):
+    """Common interface for a provider that can read GuruFocus term pages."""
+
+    name: str
+
+    def load_pages(self, symbols: Sequence[str]) -> dict[str, tuple[str, str]]:
+        """Return ``(dcf_html, lynch_html)`` pairs for the supplied symbols."""
+        ...
 
 
 @dataclass(frozen=True)
@@ -296,7 +306,9 @@ def _fetch_flaresolverr(url: str, base_url: str) -> str:
 
 def _available_page_loaders() -> list[Any]:
     """Configured providers, most capable first, with Jina always available."""
-    loaders: list[Any] = []
+    # Short-term recommendation: keep Jina first so the current behavior and
+    # tests stay unchanged, then try a managed provider when it is configured.
+    loaders: list[Any] = [_JinaPageLoader()]
     if os.getenv("FIRECRAWL_API_KEY", "").strip():
         loaders.append(_FirecrawlPageLoader())
     if os.getenv("SCRAPINGBEE_API_KEY", "").strip():
@@ -305,7 +317,6 @@ def _available_page_loaders() -> list[Any]:
         loaders.append(_ScrapflyPageLoader())
     if os.getenv("FLARESOLVERR_URL", "").strip():
         loaders.append(_FlareSolverrPageLoader())
-    loaders.append(_JinaPageLoader())
     return loaders
 
 
@@ -382,3 +393,9 @@ def fetch_values(
     return {
         symbol: parse_values(*pages[symbol]) for symbol in symbols if symbol in pages
     }
+
+
+# Public aliases used by callers and tests that refer to the provider machinery
+# by its short name.
+load_pages_jina = _load_pages_jina
+is_rendered_challenge = _is_rendered_challenge
