@@ -1494,13 +1494,36 @@ def render_screener_table() -> None:
             page=1,
             page_size=100000,
         )
-        all_rows, _, total_matching = query_result
+        fresh_rows, _, total_matching = query_result
         # A worker sync changes the data but not the user's query: keep the
-        # current page instead of jumping back to page 1. A genuine query
-        # change (filters/search/sort) still resets to the first page.
+        # current page *and* the current row order so pagination cannot drift.
+        # Only a genuine query change (filters/search/sort) rebuilds the list
+        # and resets to the first page.
         if isinstance(cached, dict) and cached.get("query_key") == query_key:
+            cached_rows = cached.get("rows") or []
+            fresh_by_symbol = {
+                row.get("symbol"): row
+                for row in fresh_rows
+                if row.get("symbol") is not None
+            }
+            merged_rows: list[dict[str, Any]] = []
+            seen: set[str] = set()
+            for row in cached_rows:
+                symbol = row.get("symbol")
+                if symbol is None:
+                    continue
+                seen.add(str(symbol))
+                merged_rows.append(fresh_by_symbol.get(symbol, row))
+            for row in fresh_rows:
+                symbol = row.get("symbol")
+                if symbol is None or str(symbol) in seen:
+                    continue
+                seen.add(str(symbol))
+                merged_rows.append(row)
+            all_rows = merged_rows
             preserved_page = int(current_page)
         else:
+            all_rows = fresh_rows
             preserved_page = 1
         st.session_state["_screener_cache"] = {
             "key": cache_key,
