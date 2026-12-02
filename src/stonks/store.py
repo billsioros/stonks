@@ -262,6 +262,22 @@ class SQLiteStore:
                 )
             """)
             conn.execute("""
+                CREATE TABLE IF NOT EXISTS news_items (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    symbol TEXT NOT NULL,
+                    url TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    detail TEXT,
+                    dedupe_key TEXT NOT NULL UNIQUE,
+                    captured_at REAL NOT NULL,
+                    released_at REAL
+                )
+            """)
+            conn.execute("""
+                CREATE INDEX IF NOT EXISTS idx_news_items_pending
+                    ON news_items(symbol, released_at, captured_at)
+            """)
+            conn.execute("""
                 CREATE TABLE IF NOT EXISTS stocks (
                     symbol TEXT PRIMARY KEY,
                     description TEXT,
@@ -853,6 +869,93 @@ class SQLiteStore:
         cutoff = time.time() - older_than_days * 86400
         with self._connect() as conn:
             cursor = conn.execute("DELETE FROM alerts WHERE created_at < ?", (cutoff,))
+            conn.commit()
+        return cursor.rowcount
+
+    # ── Buffered news ────────────────────────────────────────────────
+
+    def add_news_item(
+        self,
+        symbol: str,
+        url: str,
+        title: str,
+        detail: str | None,
+        dedupe_key: str,
+        captured_at: float | None = None,
+    ) -> bool:
+        """Buffer a headline until its symbol qualifies for notification."""
+        with self._connect() as conn:
+            cursor = conn.execute(
+                """INSERT OR IGNORE INTO news_items
+                   (symbol, url, title, detail, dedupe_key, captured_at)
+                   VALUES (?, ?, ?, ?, ?, ?)""",
+                (
+                    symbol,
+                    url,
+                    title,
+                    detail,
+                    dedupe_key,
+                    time.time() if captured_at is None else captured_at,
+                ),
+            )
+            conn.commit()
+        return cursor.rowcount > 0
+
+    def get_pending_news(
+        self,
+        symbol: str,
+        *,
+        since: float | None = None,
+        limit: int | None = None,
+    ) -> list[dict[str, Any]]:
+        """Return unreleased headlines for a symbol, newest first."""
+        where = ["symbol = ?", "released_at IS NULL"]
+        params: list[Any] = [symbol]
+        if since is not None:
+            where.append("captured_at >= ?")
+            params.append(since)
+        query = (
+            "SELECT id, symbol, url, title, detail, dedupe_key, "
+            "captured_at, released_at "
+            f"FROM news_items WHERE {' AND '.join(where)} "  # nosec B608
+            "ORDER BY captured_at DESC, id DESC"
+        )
+        if limit is not None:
+            query += " LIMIT ?"
+            params.append(limit)
+        with self._connect() as conn:
+            rows = conn.execute(query, params).fetchall()
+        return [
+            {
+                "id": r[0],
+                "symbol": r[1],
+                "url": r[2],
+                "title": r[3],
+                "detail": r[4],
+                "dedupe_key": r[5],
+                "captured_at": r[6],
+                "released_at": r[7],
+            }
+            for r in rows
+        ]
+
+    def mark_news_released(self, ids: list[int]) -> None:
+        """Mark buffered headlines as presented to the user."""
+        if not ids:
+            return
+        placeholders = ",".join(["?"] * len(ids))
+        query = f"UPDATE news_items SET released_at = ? WHERE id IN ({placeholders})"  # nosec B608
+        with self._connect() as conn:
+            conn.execute(query, [time.time(), *ids])
+            conn.commit()
+
+    def prune_news(self, older_than_days: int = 14) -> int:
+        """Drop buffered headlines older than the retention window."""
+        cutoff = time.time() - older_than_days * 86400
+        with self._connect() as conn:
+            cursor = conn.execute(
+                "DELETE FROM news_items WHERE captured_at < ?", (cutoff,)
+            )
             conn.commit()
         return cursor.rowcount
 

@@ -1,6 +1,7 @@
 """Tests for the SQLiteStore module."""
 
 import sqlite3
+import time
 from pathlib import Path
 
 import pytest
@@ -469,6 +470,40 @@ def test_prune_alerts_drops_old_rows(store: SQLiteStore) -> None:
     store.add_alert("NEW", "off_high", "good", "cheap", None, "n1")
     assert store.prune_alerts(14) == 1
     assert [a["symbol"] for a in store.get_alerts(unread_only=False)] == ["NEW"]
+
+
+def test_news_items_are_buffered_and_deduped(store: SQLiteStore) -> None:
+    key = "AAA:news:https://x/a"
+    assert store.add_news_item("AAA", "https://x/a", "A", "WSJ", key) is True
+    assert store.add_news_item("AAA", "https://x/a", "A", "WSJ", key) is False
+
+    pending = store.get_pending_news("AAA")
+    assert [item["dedupe_key"] for item in pending] == [key]
+    assert pending[0]["title"] == "A"
+    assert pending[0]["detail"] == "WSJ"
+    assert pending[0]["released_at"] is None
+    assert store.get_alerts(unread_only=False) == []
+
+
+def test_pending_news_can_be_filtered_by_capture_time_and_released(
+    store: SQLiteStore,
+) -> None:
+    fresh_key = "AAA:news:https://x/fresh"
+    stale_key = "AAA:news:https://x/stale"
+    store.add_news_item("AAA", "https://x/stale", "Stale", None, stale_key, 100.0)
+    store.add_news_item("AAA", "https://x/fresh", "Fresh", None, fresh_key, 200.0)
+
+    pending = store.get_pending_news("AAA", since=150.0)
+    assert [item["dedupe_key"] for item in pending] == [fresh_key]
+    store.mark_news_released([pending[0]["id"]])
+    assert [item["dedupe_key"] for item in store.get_pending_news("AAA")] == [stale_key]
+
+
+def test_prune_news_drops_old_rows_but_keeps_recent(store: SQLiteStore) -> None:
+    store.add_news_item("AAA", "https://x/old", "Old", None, "a", 100.0)
+    store.add_news_item("AAA", "https://x/new", "New", None, "b", time.time())
+    assert store.prune_news(1) == 1
+    assert [item["dedupe_key"] for item in store.get_pending_news("AAA")] == ["b"]
 
 
 def test_unread_alert_counts_groups_by_symbol(store: SQLiteStore) -> None:
