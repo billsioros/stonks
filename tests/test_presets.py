@@ -28,10 +28,10 @@ def test_all_preset_filter_columns_are_supported():
         assert set(preset["filters"]) <= supported
 
 
-def test_quality_screen_insider_filter_honors_not_zero():
-    """The Quality screen's 'Shares Insiders Not Zero' filter must accept tiny
+def test_long_horizon_quality_insider_filter_honors_not_zero():
+    """The long-horizon screen's 'Shares Insiders Not Zero' filter must accept tiny
     nonzero fractions (e.g. DRD's 0.00069) while still excluding exact zero."""
-    quality = next(s for s in POPULAR_SCREENS if "Quality Screen" in s["name"])
+    quality = next(s for s in POPULAR_SCREENS if "Long-Horizon Quality" in s["name"])
     threshold = quality["filters"]["shares_insiders_pct"]["min"]
     assert 0 < threshold < 0.00069
 
@@ -39,11 +39,24 @@ def test_quality_screen_insider_filter_honors_not_zero():
 def test_short_horizon_quality_screen_sits_below_long_horizon():
     """The short-history variant is offered right after the original screen."""
     names = [screen["name"] for screen in POPULAR_SCREENS]
-    long_horizon = next(i for i, name in enumerate(names) if "Quality Screen" in name)
+    long_horizon = next(
+        i for i, name in enumerate(names) if "Long-Horizon Quality" in name
+    )
     short_horizon = next(
         i for i, name in enumerate(names) if "Short-Horizon Quality" in name
     )
     assert short_horizon == long_horizon + 1
+
+
+def test_short_horizon_quality_screen_uses_the_long_horizon_view():
+    """Both quality screens share the same default view."""
+    long_horizon = next(
+        s for s in POPULAR_SCREENS if "Long-Horizon Quality" in s["name"]
+    )
+    short_horizon = next(
+        s for s in POPULAR_SCREENS if "Short-Horizon Quality" in s["name"]
+    )
+    assert short_horizon["view_preset"] == long_horizon["view_preset"]
 
 
 def test_short_horizon_quality_screen_avoids_long_history_metrics():

@@ -18,7 +18,11 @@ def default_screen() -> dict[str, Any]:
     (36 symbols at the time of writing).
     """
     preset = next(
-        (screen for screen in POPULAR_SCREENS if "Quality Screen" in screen["name"]),
+        (
+            screen
+            for screen in POPULAR_SCREENS
+            if "Long-Horizon Quality" in screen["name"]
+        ),
         POPULAR_SCREENS[0],
     )
     return {
@@ -32,7 +36,7 @@ def default_screen() -> dict[str, Any]:
 
 POPULAR_SCREENS: list[dict[str, Any]] = [
     {
-        "name": "💎 The Quality Screen — Long-Horizon",
+        "name": "💎 Long-Horizon Quality",
         "description": "Premium stocks with high ROIC, high margins, and strong FCF growth",
         "filters": {
             "roic_5y_avg_pct": {"min": 10},
@@ -73,7 +77,7 @@ POPULAR_SCREENS: list[dict[str, Any]] = [
             "debt_to_equity": {"max": 1.0},
             "current_ratio": {"min": 1.0},
         },
-        "view_preset": "Profitability",
+        "view_preset": "Quality",
         "sort_column": "roic_pct",
         "sort_ascending": False,
     },
