@@ -159,7 +159,7 @@ def test_hedgefollow_network_failure_is_unverifiable_not_a_divergence(
 
     result = sanity.check_hedgefollow(store, fetch=unreachable)
 
-    assert result.ok is None
+    assert result.ok is False
     assert "unreachable" in result.detail
 
 

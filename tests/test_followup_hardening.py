@@ -74,8 +74,8 @@ def test_worker_runs_sanity_checks_even_when_sync_fails(monkeypatch) -> None:
     assert store.get_metadata is not None
 
 
-def test_hedgefollow_unavailable_does_not_fail_the_sync(monkeypatch) -> None:
-    """An unreachable buys page leaves flags unknown but still syncs the screen."""
+def test_hedgefollow_unavailable_fails_the_sync(monkeypatch) -> None:
+    """An unreachable buys page now fails the sync because HedgeFollow is mandatory."""
     store = _stub_worker_store(monkeypatch)
     monkeypatch.setattr(
         worker, "fetch_rows", lambda discount_rate=None: [{"symbol": "AAA"}]
@@ -93,8 +93,8 @@ def test_hedgefollow_unavailable_does_not_fail_the_sync(monkeypatch) -> None:
     worker.job()
 
     saved = {call.args[0]: call.args[1] for call in store.save_metadata.call_args_list}
-    assert saved["last_sync_status"] == "success"
-    assert saved["last_sync_error"] == ""
+    assert saved["last_sync_status"] == "failed"
+    assert "HedgeFollow" in saved["last_sync_error"]
 
 
 @pytest.mark.parametrize(
