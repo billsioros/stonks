@@ -1469,10 +1469,6 @@ def render_screener_table() -> None:
     current_page = st.session_state.get("current_page", 1)
     sort_ascending = st.session_state.get("sort_ascending", True)
 
-    # Cache the full filtered/sorted universe for this query so page navigation
-    # cannot drift (worker updates and widget state no longer change which rows
-    # a given page shows). The cache is invalidated when the query signature or
-    # the underlying data snapshot changes.
     query_key = json.dumps(
         {
             "filters": active_filters,
@@ -1483,82 +1479,31 @@ def render_screener_table() -> None:
         sort_keys=True,
         default=str,
     )
-    cache_key = json.dumps(
-        {
-            "filters": active_filters,
-            "search": search_query,
-            "sort_column": sort_column,
-            "sort_ascending": sort_ascending,
-            "sync": store.get_metadata("last_successful_sync_at"),
-        },
-        sort_keys=True,
-        default=str,
-    )
-    cached = st.session_state.get("_screener_cache")
-    if not isinstance(cached, dict) or cached.get("key") != cache_key:
-        query_result = store.get_stocks(
-            filters=active_filters,
-            search_query=search_query,
-            sort_column=sort_column,
-            sort_ascending=sort_ascending,
-            page=1,
-            page_size=100000,
-        )
-        fresh_rows, _, total_matching = query_result
-        # A worker sync changes the data but not the user's query: keep the
-        # current page *and* the current row order so pagination cannot drift.
-        # Only a genuine query change (filters/search/sort) rebuilds the list
-        # and resets to the first page.
-        if isinstance(cached, dict) and cached.get("query_key") == query_key:
-            cached_rows = cached.get("rows") or []
-            fresh_by_symbol = {
-                row.get("symbol"): row
-                for row in fresh_rows
-                if row.get("symbol") is not None
-            }
-            merged_rows: list[dict[str, Any]] = []
-            seen: set[str] = set()
-            for row in cached_rows:
-                symbol = row.get("symbol")
-                if symbol is None:
-                    continue
-                seen.add(str(symbol))
-                merged_rows.append(fresh_by_symbol.get(symbol, row))
-            for row in fresh_rows:
-                symbol = row.get("symbol")
-                if symbol is None or str(symbol) in seen:
-                    continue
-                seen.add(str(symbol))
-                merged_rows.append(row)
-            all_rows = merged_rows
-            preserved_page = int(current_page)
-        else:
-            all_rows = fresh_rows
-            preserved_page = 1
-        st.session_state["_screener_cache"] = {
-            "key": cache_key,
-            "query_key": query_key,
-            "rows": all_rows,
-            "total": total_matching,
-            "warnings": list(query_result.warnings),
-        }
-        # A new universe/query must not inherit a stale row selection.
+    # A new query must not inherit a row selection from the previous result set.
+    # A worker sync leaves the query unchanged, so it does not clear selections.
+    if st.session_state.get("_screener_query_key") != query_key:
+        st.session_state["_screener_query_key"] = query_key
         st.session_state["_screener_query_epoch"] = (
             int(st.session_state.get("_screener_query_epoch", 0)) + 1
         )
-        st.session_state["current_page"] = preserved_page
-        current_page = preserved_page
-    cached = st.session_state["_screener_cache"]
-    all_rows = cached["rows"]
-    total_matching = cached["total"]
-    total_pages = max(1, (total_matching + page_size - 1) // page_size)
+        st.session_state["current_page"] = 1
+        current_page = 1
+
+    result = store.get_stocks(
+        filters=active_filters,
+        search_query=search_query,
+        sort_column=sort_column,
+        sort_ascending=sort_ascending,
+        page=current_page,
+        page_size=page_size,
+    )
+    page_rows, total_pages, total_matching = result
+
+    if result.warnings:
+        st.warning("\n".join(f"⚠️ {warning}" for warning in result.warnings))
+
     current_page = max(1, min(int(current_page), total_pages))
     st.session_state["current_page"] = current_page
-    offset = (current_page - 1) * page_size
-    page_rows = all_rows[offset : offset + page_size]
-
-    if cached.get("warnings"):
-        st.warning("\n".join(f"⚠️ {warning}" for warning in cached["warnings"]))
 
     if store.get_metadata("last_sync_status") == "failed":
         error = store.get_metadata("last_sync_error") or "unknown error"
@@ -1637,7 +1582,14 @@ def render_screener_table() -> None:
         display_df = display_df.style.apply(_tint_row, axis=1)  # type: ignore[assignment]
 
     # The report speaks for the whole filtered universe, not just this page.
-    report_rows = list(all_rows)
+    report_rows, _, _ = store.get_stocks(
+        filters=active_filters,
+        search_query=search_query,
+        sort_column=sort_column,
+        sort_ascending=sort_ascending,
+        page=1,
+        page_size=max(total_matching, 1),
+    )
     prompt = report.screener_report_prompt(
         report_rows, total_matching, active_filters, search_query, view_preset
     )
@@ -1699,7 +1651,7 @@ def render_screener_table() -> None:
                 st.session_state["current_page"] = total_pages
                 st.rerun()
 
-    full_rows = all_rows
+    full_rows = report_rows
     full_count = total_matching
     full_df = pd.DataFrame(full_rows)
     csv_data = full_df.to_csv(index=False).encode("utf-8")
