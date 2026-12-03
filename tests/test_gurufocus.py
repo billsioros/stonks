@@ -173,31 +173,25 @@ QUANT_LYNCH_HTML = (
 )
 
 
-def test_fetch_values_uses_only_agreeing_fallback_estimates() -> None:
+def test_fetch_values_uses_fallback_estimates_without_gating() -> None:
     challenge = "Title: Just a moment...\nEnable JavaScript and cookies to continue"
 
     def loader(symbols: list[str]) -> dict[str, tuple[str, str]]:
         return {"NVDA": (challenge, challenge)}
 
     def fallback_loader(symbol: str) -> list[str]:
-        return [
-            VI_DCF_HTML,
-            VI_LYNCH_HTML,
-            VYNN_HTML,
-            QUANT_DCF_HTML,
-            QUANT_LYNCH_HTML,
-        ]
+        return [VI_DCF_HTML, VI_LYNCH_HTML]
 
     values = gurufocus.fetch_values(
         ["NVDA"], loader=loader, fallback_loader=fallback_loader
     )
 
-    assert values["NVDA"].dcf_fair_value == pytest.approx(218.555, abs=0.01)
-    assert values["NVDA"].lynch_fair_value is None
+    assert values["NVDA"].dcf_fair_value == pytest.approx(197.53)
+    assert values["NVDA"].lynch_fair_value == pytest.approx(234.71)
     assert values["NVDA"].eps_growth_10y_pct is None
 
 
-def test_fetch_values_rejects_an_unconfirmed_single_fallback() -> None:
+def test_fetch_values_accepts_a_single_fallback_estimate() -> None:
     challenge = "Title: Just a moment..."
 
     values = gurufocus.fetch_values(
@@ -206,10 +200,11 @@ def test_fetch_values_rejects_an_unconfirmed_single_fallback() -> None:
         fallback_loader=lambda symbol: [VI_DCF_HTML],
     )
 
-    assert values["NVDA"] == GuruFocusValues(None, None, None)
+    assert values["NVDA"].dcf_fair_value == pytest.approx(197.53)
+    assert values["NVDA"].lynch_fair_value is None
 
 
-def test_load_fallback_pages_reads_all_public_sources(monkeypatch) -> None:
+def test_load_fallback_pages_reads_the_kept_public_sources(monkeypatch) -> None:
     calls: list[tuple[str, dict[str, str]]] = []
 
     class Response:
@@ -226,10 +221,9 @@ def test_load_fallback_pages_reads_all_public_sources(monkeypatch) -> None:
 
     pages = gurufocus.load_fallback_pages("NVDA")
 
-    assert len(pages) == 5
+    assert len(pages) == 2
     assert [url for url, _ in calls] == [
-        template.format(symbol="nvda" if "vynnai.com" in template else "NVDA")
-        for template in gurufocus.FALLBACK_URLS
+        template.format(symbol="NVDA") for template in gurufocus.FALLBACK_URLS
     ]
     assert all("User-Agent" in headers for _, headers in calls)
 

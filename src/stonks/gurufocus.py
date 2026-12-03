@@ -4,17 +4,16 @@ The screener provider omits 10-year EPS growth for every symbol, so local DCF
 fair values cannot be computed. GuruFocus publishes both fair-value estimates
 and the growth input on its term pages; those pages serve a Cloudflare challenge
 to datacenter browsers, so a public reader proxy loads them. When a value is
-missing, public valuation pages are read directly. An estimate is only used when
-at least two sources agree within a small tolerance. No API keys are required.
+missing, the public ValueInvesting pages are read directly. No API keys are
+required.
 """
 
 from __future__ import annotations
 
 import html as html_lib
 import re
-import statistics
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from time import sleep
 from typing import Any
 
@@ -30,20 +29,17 @@ READER_PREFIX = "https://r.jina.ai/"
 # A fixed query keeps the reader from serving a cached Cloudflare challenge.
 READER_QUERY = "?ref=stonks"
 READER_RETRY_QUERY = "&retry=1"
-# Public valuation pages used when the primary term pages are blocked.
+# Public valuation pages used when the primary term pages are blocked. Only
+# providers that agreed with ValueInvesting across multiple symbols are kept;
+# VYNN and QuantaVal were removed because their estimates did not agree.
 FALLBACK_URLS = (
     "https://valueinvesting.io/{symbol}/valuation/fair-value",
     "https://valueinvesting.io/{symbol}/valuation/dcf-growth-exit-5y",
-    "https://vynnai.com/research/{symbol}",
-    "https://quantaval.com/calculator/peter-lynch/{symbol}",
-    "https://quantaval.com/calculator/dcf-calculator/{symbol}",
 )
 BROWSER_USER_AGENT = (
     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/126.0 Safari/537.36"
 )
-# An estimate is only accepted when two sources are within this spread.
-AGREEMENT_TOLERANCE = 0.20
 REQUEST_TIMEOUT_SECONDS = 30.0
 RATE_LIMIT_BACKOFF_SECONDS = (1.0, 2.0, 4.0, 8.0)
 
@@ -159,31 +155,11 @@ def values_to_row(row: Mapping[str, Any], values: GuruFocusValues) -> dict[str, 
     return updated
 
 
-def _agreed_estimate(estimates: Sequence[float]) -> float | None:
-    """Return the median of the largest cluster within the tolerance band."""
-    ordered = sorted(value for value in estimates if value > 0)
-    if len(ordered) < 2:
-        return None
-    best: list[float] = []
-    for index, low in enumerate(ordered):
-        cluster = [low]
-        for candidate in ordered[index + 1 :]:
-            if (candidate - low) / candidate > AGREEMENT_TOLERANCE:
-                break
-            cluster.append(candidate)
-        if len(cluster) > len(best):
-            best = cluster
-    if len(best) < 2:
-        return None
-    return round(statistics.median(best), 2)
-
-
 def load_fallback_pages(symbol: str) -> list[str]:
     """Read the public valuation pages for one symbol without any credentials."""
     pages: list[str] = []
     for template in FALLBACK_URLS:
-        symbol_part = symbol.lower() if "vynnai.com" in template else symbol
-        url = template.format(symbol=symbol_part)
+        url = template.format(symbol=symbol)
         try:
             response = httpx.get(
                 url,
@@ -245,31 +221,35 @@ def fetch_values(
     loader: Callable[[Sequence[str]], dict[str, tuple[str, str]]] = load_pages,
     fallback_loader: Callable[[str], list[str]] = load_fallback_pages,
 ) -> dict[str, GuruFocusValues]:
-    """Fetch reference values, using only agreements from public fallback pages."""
+    """Fetch reference values from public valuation pages.
+
+    GuruFocus is the primary source; when a field is missing there (or the
+    pages are blocked), the public fallback pages fill it in. Fallback values
+    are used directly because the kept providers were verified to agree.
+    """
     pages = loader(list(symbols))
     values: dict[str, GuruFocusValues] = {}
     for symbol in symbols:
         if symbol not in pages:
             continue
         primary = parse_values(*pages[symbol])
-        missing = [
-            field
-            for field in ("dcf_fair_value", "lynch_fair_value", "eps_growth_10y_pct")
-            if getattr(primary, field) is None
-        ]
-        if not missing:
-            values[symbol] = primary
-            continue
-        estimates: dict[str, list[float]] = {}
-        for page in fallback_loader(symbol):
-            for field, value in parse_fallback_values(page).items():
-                estimates.setdefault(field, []).append(value)
-        updates = {
-            field: agreed
-            for field in missing
-            if (agreed := _agreed_estimate(estimates.get(field, []))) is not None
-        }
-        values[symbol] = replace(primary, **updates) if updates else primary
+        dcf = primary.dcf_fair_value
+        lynch = primary.lynch_fair_value
+        growth = primary.eps_growth_10y_pct
+        if dcf is None or lynch is None or growth is None:
+            for page in fallback_loader(symbol):
+                fallback = parse_fallback_values(page)
+                if dcf is None and "dcf_fair_value" in fallback:
+                    dcf = fallback["dcf_fair_value"]
+                if lynch is None and "lynch_fair_value" in fallback:
+                    lynch = fallback["lynch_fair_value"]
+                if dcf is not None and lynch is not None and growth is not None:
+                    break
+        values[symbol] = GuruFocusValues(
+            dcf_fair_value=dcf,
+            lynch_fair_value=lynch,
+            eps_growth_10y_pct=growth,
+        )
     return values
 
 

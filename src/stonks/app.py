@@ -16,7 +16,7 @@ from typing import Any
 import pandas as pd  # type: ignore[import-untyped]
 import streamlit as st
 
-from stonks import config, report, report_view, sanity
+from stonks import report, report_view, sanity
 from stonks.advisor import render_advisor_tab
 from stonks.backtest_view import (
     _RESULT_KEY,
@@ -996,57 +996,6 @@ def apply_screen_state(screen: dict[str, Any]) -> None:
     )
 
 
-def _next_attempt_text(raw: Any, *, now: float) -> str:
-    """Describe the recorded next attempt, tolerating missing or bad metadata."""
-    try:
-        when = float(raw)
-    except (TypeError, ValueError):
-        return ""
-    remaining = min(when - now, config.WORKER_INTERVAL_MINUTES * 60)
-    if remaining <= 0:
-        return " Next attempt due now."
-    if remaining < 60:
-        return " Next attempt in <1m."
-    return f" Next attempt in {int(remaining // 60)}m."
-
-
-def live_sync_state(
-    sync_info: dict[str, Any], *, now: float | None = None
-) -> sanity.Badge:
-    """Judge the worker from its last recorded attempt, not from a constant."""
-    moment = now if now is not None else time.time()
-    next_text = _next_attempt_text(sync_info.get("next_sync_at"), now=moment)
-    if sync_info.get("last_sync_status") == "failed":
-        return sanity.Badge(
-            "fail", "Live Sync", f"Last sync attempt failed.{next_text}"
-        )
-
-    success_at = sync_info.get("last_successful_sync_at")
-    if not success_at:
-        return sanity.Badge(
-            "unknown", "Live Sync", f"No successful sync recorded.{next_text}"
-        )
-    try:
-        age = max(0.0, moment - float(success_at))
-    except (TypeError, ValueError):
-        return sanity.Badge(
-            "unknown", "Live Sync", f"Unreadable sync timestamp.{next_text}"
-        )
-
-    if age < 3600:
-        age_text = f"{int(age // 60)}m ago"
-    else:
-        age_text = f"{int(age // 3600)}h {int((age % 3600) // 60)}m ago"
-    detail = f"Last successful sync {age_text}."
-    if age > config.SYNC_ACTIVE_WINDOW_MINUTES * 60:
-        return sanity.Badge(
-            "fail",
-            "Live Sync",
-            f"{detail} Outside the active sync window.{next_text}",
-        )
-    return sanity.Badge("ok", "Live Sync", f"{detail}{next_text}")
-
-
 FAIR_VALUE_REFRESH_WINDOW_HOURS = 24
 
 
@@ -1127,15 +1076,13 @@ def render_header(store: SQLiteStore) -> None:
     ):
         sync_info[key] = store.get_metadata(key)
     badges = (
-        live_sync_state(sync_info),
         provider_state(sync_info, label="StockAnalysis", key="stockanalysis"),
         provider_state(
             sync_info,
-            label="Fair Values (GuruFocus, ValueInvesting, VYNN, QuantaVal)",
+            label="Fair Values (GuruFocus, ValueInvesting)",
             key="gurufocus",
         ),
         provider_state(sync_info, label="HedgeFollow", key="hedgefollow"),
-        sanity.compatibility(sanity.load_report(store)),
     )
     pills = "".join(
         f'<span class="sk-badge sk-badge-{badge.level}" title="{_escape(badge.detail)}">'

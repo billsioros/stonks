@@ -334,7 +334,7 @@ def test_masthead_renders_badges_on_repeated_apptest_runs(
         assert not at.exception
         html = " ".join(str(md.value) for md in at.markdown)
         assert "sk-badge" in html
-        assert "Sync" in html
+        assert "StockAnalysis" in html
 
 
 def test_store_get_buy_opportunities_prioritizes_below_both_fair_values(

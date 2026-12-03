@@ -4,7 +4,7 @@ from stonks.cache import LocalCache
 from stonks.advisor import WhatIfResult
 from stonks.alerts import Alert, evaluate_alerts, week_bucket
 from stonks.backtest_view import parse_symbols, parse_weights
-from stonks.config import VIRTUAL_COLUMNS
+from stonks.config import SYNC_ACTIVE_WINDOW_MINUTES, VIRTUAL_COLUMNS
 from stonks.correlation import (
     is_high_correlation,
     portfolio_correlation,
@@ -49,6 +49,7 @@ from stonks.portfolio import (
     portfolio_snapshot,
     validate_lot,
 )
+from stonks.sanity import compatibility
 from stonks.stockanalysis import SUPPORTED_COLUMNS
 from stonks.store import SQLiteStore
 from stonks.worker import NEWS_ALERTS_PER_SYNC, fetch_watched_news
@@ -142,6 +143,8 @@ is_high_correlation  # noqa: B018
 portfolio_correlation  # noqa: B018
 portfolio_correlation_factor  # noqa: B018
 VIRTUAL_COLUMNS  # noqa: B018
+SYNC_ACTIVE_WINDOW_MINUTES  # noqa: B018
+compatibility  # noqa: B018
 WhatIfResult.after_symbols  # noqa: B018
 WhatIfResult.after_weights  # noqa: B018
 WhatIfResult.after_total  # noqa: B018

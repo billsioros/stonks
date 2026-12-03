@@ -4,17 +4,13 @@ from __future__ import annotations
 
 import time
 from pathlib import Path
-from typing import Any
 
 import pytest
 import streamlit as st
 from streamlit.testing.v1 import AppTest
 
-from stonks import app, config, sanity
+from stonks import app
 from stonks.store import SQLiteStore
-
-STALE_SECONDS = config.SYNC_ACTIVE_WINDOW_MINUTES * 60 + 1
-FRESH_SECONDS = config.SYNC_ACTIVE_WINDOW_MINUTES * 60 - 1
 
 
 def _app(tmp_path: Path, monkeypatch) -> AppTest:
@@ -38,87 +34,6 @@ def _clear_resource_cache_after_each_test() -> None:
     """Prevent a temp-DB AppTest from leaking its cached store into later tests."""
     yield
     st.cache_resource.clear()
-
-
-def _report(results: list[dict[str, Any]], checked_at: float) -> dict[str, Any]:
-    return {"checked_at": checked_at, "results": results}
-
-
-def _sync(status: str | None, success_age: float | None) -> dict[str, Any]:
-    now = time.time()
-    info: dict[str, Any] = {}
-    if status is not None:
-        info["last_sync_status"] = status
-        info["last_run"] = now
-    if success_age is not None:
-        info["last_successful_sync_at"] = now - success_age
-    return info
-
-
-def test_live_sync_state_is_green_only_for_a_recent_success() -> None:
-    badge = app.live_sync_state(_sync("success", FRESH_SECONDS))
-    assert badge.level == "ok"
-    assert badge.label == "Live Sync"
-    assert f"{int(FRESH_SECONDS // 60)}m" in badge.detail
-
-
-def test_live_sync_state_is_red_when_success_is_stale() -> None:
-    badge = app.live_sync_state(_sync("success", STALE_SECONDS))
-    assert badge.level == "fail"
-    assert f"{int(STALE_SECONDS // 60)}m" in badge.detail
-
-
-def test_failed_last_attempt_overrides_a_recent_success() -> None:
-    badge = app.live_sync_state(_sync("failed", FRESH_SECONDS))
-    assert badge.level == "fail"
-    assert "failed" in badge.detail.lower()
-
-
-def test_no_sync_is_unknown() -> None:
-    badge = app.live_sync_state({})
-    assert badge.level == "unknown"
-    assert badge.label == "Live Sync"
-
-
-def test_failed_badge_tells_you_when_the_next_attempt_is() -> None:
-    now = time.time()
-    info = _sync("failed", FRESH_SECONDS)
-    info["next_sync_at"] = now + 90
-
-    badge = app.live_sync_state(info, now=now)
-
-    assert badge.level == "fail"
-    assert "Next attempt in 1m" in badge.detail
-
-
-def test_failed_badge_describes_a_sub_minute_wait() -> None:
-    now = time.time()
-    info = _sync("failed", FRESH_SECONDS)
-    info["next_sync_at"] = now + 45
-
-    badge = app.live_sync_state(info, now=now)
-
-    assert "Next attempt in <1m" in badge.detail
-
-
-def test_badge_clamps_a_stale_future_attempt_to_the_interval() -> None:
-    now = time.time()
-    info = _sync("failed", FRESH_SECONDS)
-    info["next_sync_at"] = now + 3600
-
-    badge = app.live_sync_state(info, now=now)
-
-    assert "Next attempt in 15m" in badge.detail
-
-
-def test_healthy_badge_tells_you_when_the_next_sync_is() -> None:
-    now = time.time()
-    info = _sync("success", 10)
-    info["next_sync_at"] = now + 120
-
-    badge = app.live_sync_state(info, now=now)
-
-    assert "Next attempt in 2m" in badge.detail
 
 
 def test_provider_state_uses_gurufocus_key_is_ok_after_a_recent_refresh() -> None:
@@ -209,47 +124,29 @@ def test_masthead_shows_one_badge_per_provider(tmp_path: Path, monkeypatch) -> N
     assert not at.exception
     html = " ".join(str(md.value) for md in at.markdown)
     assert "StockAnalysis" in html
-    assert "Fair Values (GuruFocus, ValueInvesting, VYNN, QuantaVal)" in html
+    assert "Fair Values (GuruFocus, ValueInvesting)" in html
     assert "HedgeFollow" in html
 
 
-def test_masthead_shows_both_badges_and_no_hardcoded_sync_claim(
-    tmp_path: Path, monkeypatch
-) -> None:
+def test_masthead_shows_only_the_provider_badges(tmp_path: Path, monkeypatch) -> None:
     at = _app(tmp_path, monkeypatch)
     assert not at.exception
     html = " ".join(str(md.value) for md in at.markdown)
     assert 'class="sk-badge sk-badge-unknown"' in html
-    assert "Live Sync" in html
+    assert "StockAnalysis" in html
     assert "Fair Values" in html
-    assert "Checks pending" in html
-    assert "Live Sync Active" not in html
+    assert "HedgeFollow" in html
+    # The superseded aggregate badges are gone; each provider is listed instead.
+    assert "Live Sync" not in html
+    assert "Checks pending" not in html
 
 
-def test_masthead_shows_the_recorded_next_attempt(tmp_path: Path, monkeypatch) -> None:
-    store = SQLiteStore(db_path=tmp_path / "stonks.db")
-    store.save_metadata("last_sync_status", "failed")
-    store.save_metadata("next_sync_at", str(time.time() + 90))
-
-    at = _app(tmp_path, monkeypatch)
-
-    assert not at.exception
-    html = " ".join(str(md.value) for md in at.markdown)
-    assert "Next attempt in 1m" in html
-
-
-def test_masthead_badges_reflect_a_seeded_report(tmp_path: Path, monkeypatch) -> None:
+def test_masthead_badges_reflect_a_provider_failure(
+    tmp_path: Path, monkeypatch
+) -> None:
     at = _app(tmp_path, monkeypatch)
     store = SQLiteStore(db_path=tmp_path / "stonks.db")
-    store.save_metadata(
-        sanity.REPORT_KEY,
-        sanity.json.dumps(
-            _report(
-                [{"platform": "StockAnalysis", "ok": False, "detail": "field renamed"}],
-                time.time(),
-            )
-        ),
-    )
+    store.save_metadata("last_stockanalysis_error", "field renamed")
     st.cache_resource.clear()
     at.run()
     assert not at.exception

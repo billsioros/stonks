@@ -257,9 +257,8 @@ def enrich_gurufocus_values(
 ) -> int:
     """Copy published fair values onto the default-screen rows.
 
-    A failed browser session leaves the current values alone. The sanity report
-    will then fail because the reference columns stay empty, rather than treating
-    an unverifiable estimate as agreement.
+    A blocked fetch leaves the current values alone; the previously stored
+    reference values keep serving as cross-checks until a refresh succeeds.
     """
     rows, _, _ = store.get_stocks(
         filters=default_screen()["filters"], page_size=max_symbols
@@ -281,14 +280,14 @@ def enrich_gurufocus_values(
             logger.exception("Fair-value health metadata could not be saved")
         return 0
     updated = 0
-    usable_values = False
+    usable = False
     for symbol, values in fetched.items():
         if (
             values.dcf_fair_value is not None
             or values.lynch_fair_value is not None
             or values.eps_growth_10y_pct is not None
         ):
-            usable_values = True
+            usable = True
         row = by_symbol.get(symbol)
         if row is None:
             continue
@@ -298,13 +297,13 @@ def enrich_gurufocus_values(
         store.save_stock(symbol, updated_row)
         updated += 1
     try:
-        if usable_values:
+        if usable:
             store.save_metadata("last_gurufocus_success_at", str(_now()))
             store.save_metadata("last_gurufocus_error", "")
         else:
             store.save_metadata(
                 "last_gurufocus_error",
-                "No agreeing fair-value estimate from public sources",
+                "No fair-value estimates returned from public sources",
             )
     except Exception:
         logger.exception("Fair-value health metadata could not be saved")
@@ -500,9 +499,7 @@ def job() -> None:
                     "🧠 Reference fair values refreshed for %s symbols", enriched
                 )
             else:
-                logger.warning(
-                    "⚠️ No new agreeing reference values; keeping stored fair values"
-                )
+                logger.warning("⚠️ No new reference values; keeping stored fair values")
         except Exception:
             logger.exception("GuruFocus enrichment could not be applied")
         # GuruFocus is optional enrichment: the snapshot restore above keeps the
