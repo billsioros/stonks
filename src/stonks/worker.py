@@ -357,6 +357,18 @@ def _next_sync_delay(default: float | None = None) -> float:
     return min(max(0.0, next_at - _now()), WORKER_INTERVAL_MINUTES * 60)
 
 
+def _record_provider_health(store: SQLiteStore, key: str, *, error: str = "") -> None:
+    """Persist one provider's health without letting diagnostics break a sync."""
+    try:
+        if error:
+            store.save_metadata(f"last_{key}_error", error)
+            return
+        store.save_metadata(f"last_{key}_success_at", str(_now()))
+        store.save_metadata(f"last_{key}_error", "")
+    except Exception:
+        logger.exception("Provider health metadata could not be saved")
+
+
 def _record_sync_outcome(
     store: SQLiteStore, attempted_at: str, status: str, error: str
 ) -> None:
@@ -415,9 +427,19 @@ def job() -> None:
         try:
             rows = fetch_rows(discount_rate=discount_rate)
         except OSError as exc:
+            _record_provider_health(
+                store,
+                "stockanalysis",
+                error=f"StockAnalysis screener fetch failed: {exc}",
+            )
             raise OSError(f"StockAnalysis screener fetch failed: {exc}") from exc
         if not rows:
             logger.warning("⚠️ No screener data found.")
+            _record_provider_health(
+                store,
+                "stockanalysis",
+                error="No screener data returned from provider",
+            )
             _record_sync_outcome(
                 store,
                 attempted_at,
@@ -433,17 +455,29 @@ def job() -> None:
             largest_buys = None
             hedgefollow_error = f"HedgeFollow largest-buys fetch failed: {exc}"
         except OSError as exc:
+            _record_provider_health(
+                store,
+                "hedgefollow",
+                error=f"HedgeFollow largest-buys fetch failed: {exc}",
+            )
             raise OSError(f"HedgeFollow largest-buys fetch failed: {exc}") from exc
         if largest_buys is None and hedgefollow_error is None:
             hedgefollow_error = "HedgeFollow largest-buys list could not be read"
         if largest_buys is not None:
             matched = apply_flags(rows, largest_buys)
+            _record_provider_health(store, "hedgefollow")
             logger.info(
                 "🐋 %s symbols in HedgeFollow's largest %s buys",
                 matched,
                 len(largest_buys),
             )
         else:
+            _record_provider_health(
+                store,
+                "hedgefollow",
+                error=hedgefollow_error
+                or "HedgeFollow largest-buys list could not be read",
+            )
             logger.warning("⚠️ HedgeFollow buys unavailable; flag left unknown")
 
         # Held symbols can sit outside the screener universe (for example an
@@ -458,6 +492,7 @@ def job() -> None:
         _restore_gurufocus_values(rows, gurufocus_snapshot)
         store.replace_stocks(rows)
         store.save_metadata("universe_size", len(rows))
+        _record_provider_health(store, "stockanalysis")
         try:
             enriched = enrich_gurufocus_values(store)
             if enriched:

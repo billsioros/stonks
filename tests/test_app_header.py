@@ -121,40 +121,96 @@ def test_healthy_badge_tells_you_when_the_next_sync_is() -> None:
     assert "Next attempt in 2m" in badge.detail
 
 
-def test_fair_value_state_is_ok_after_a_recent_refresh() -> None:
+def test_provider_state_uses_gurufocus_key_is_ok_after_a_recent_refresh() -> None:
     now = time.time()
     info = {
         "last_gurufocus_success_at": now - 3600,
         "last_gurufocus_error": "",
     }
 
-    badge = app.fair_value_state(info, now=now)
+    badge = app.provider_state(info, label="Fair Values", key="gurufocus", now=now)
 
     assert badge.level == "ok"
     assert badge.label == "Fair Values"
     assert "1h 0m ago" in badge.detail
 
 
-def test_fair_value_state_reports_a_failed_refresh_with_the_estimate_age() -> None:
+def test_provider_state_reports_a_failure_with_the_last_good_age_using_gurufocus() -> (
+    None
+):
     now = time.time()
     info = {
         "last_gurufocus_success_at": now - 7200,
         "last_gurufocus_error": "No agreeing public estimate",
     }
 
-    badge = app.fair_value_state(info, now=now)
+    badge = app.provider_state(info, label="Fair Values", key="gurufocus", now=now)
 
     assert badge.level == "fail"
     assert "2h 0m ago" in badge.detail
     assert "No agreeing public estimate" in badge.detail
 
 
-def test_fair_value_state_without_a_refresh_is_unknown() -> None:
-    badge = app.fair_value_state({})
+def test_provider_state_without_a_refresh_is_unknown_using_gurufocus() -> None:
+    badge = app.provider_state({}, label="Fair Values", key="gurufocus")
 
     assert badge.level == "unknown"
     assert badge.label == "Fair Values"
-    assert "No estimate age recorded" in badge.detail
+    assert "No Fair Values refresh recorded" in badge.detail
+
+
+def test_provider_state_is_ok_after_a_recent_refresh() -> None:
+    now = time.time()
+    info = {
+        "last_stockanalysis_success_at": now - 600,
+        "last_stockanalysis_error": "",
+    }
+
+    badge = app.provider_state(
+        info, label="StockAnalysis", key="stockanalysis", now=now
+    )
+
+    assert badge.level == "ok"
+    assert badge.label == "StockAnalysis"
+    assert "10m ago" in badge.detail
+
+
+def test_provider_state_reports_a_failure_with_the_last_good_age() -> None:
+    now = time.time()
+    info = {
+        "last_hedgefollow_success_at": now - 7200,
+        "last_hedgefollow_error": "largest-buys fetch failed",
+    }
+
+    badge = app.provider_state(info, label="HedgeFollow", key="hedgefollow", now=now)
+
+    assert badge.level == "fail"
+    assert "2h 0m ago" in badge.detail
+    assert "largest-buys fetch failed" in badge.detail
+
+
+def test_provider_state_without_a_refresh_is_unknown() -> None:
+    badge = app.provider_state({}, label="HedgeFollow", key="hedgefollow")
+
+    assert badge.level == "unknown"
+    assert badge.label == "HedgeFollow"
+    assert "No HedgeFollow refresh recorded" in badge.detail
+
+
+def test_masthead_shows_one_badge_per_provider(tmp_path: Path, monkeypatch) -> None:
+    store = SQLiteStore(db_path=tmp_path / "stonks.db")
+    now = time.time()
+    for key in ("stockanalysis", "gurufocus", "hedgefollow"):
+        store.save_metadata(f"last_{key}_success_at", str(now))
+        store.save_metadata(f"last_{key}_error", "")
+
+    at = _app(tmp_path, monkeypatch)
+
+    assert not at.exception
+    html = " ".join(str(md.value) for md in at.markdown)
+    assert "StockAnalysis" in html
+    assert "Fair Values (GuruFocus, ValueInvesting, VYNN, QuantaVal)" in html
+    assert "HedgeFollow" in html
 
 
 def test_masthead_shows_both_badges_and_no_hardcoded_sync_claim(

@@ -1050,39 +1050,42 @@ def live_sync_state(
 FAIR_VALUE_REFRESH_WINDOW_HOURS = 24
 
 
-def fair_value_state(
-    sync_info: dict[str, Any], *, now: float | None = None
+def provider_state(
+    sync_info: dict[str, Any],
+    *,
+    label: str,
+    key: str,
+    window_hours: int = FAIR_VALUE_REFRESH_WINDOW_HOURS,
+    now: float | None = None,
 ) -> sanity.Badge:
-    """Show how old the published fair-value estimates are."""
+    """Show one provider's last refresh and any recorded error."""
     moment = now if now is not None else time.time()
-    success_at = sync_info.get("last_gurufocus_success_at")
-    error = str(sync_info.get("last_gurufocus_error") or "").strip()
+    success_at = sync_info.get(f"last_{key}_success_at")
+    error = str(sync_info.get(f"last_{key}_error") or "").strip()
     if not success_at:
-        detail = "No estimate age recorded."
+        detail = f"No {label} refresh recorded."
         if error:
-            detail = f"{detail} Last refresh failed: {error}"
-        return sanity.Badge("unknown", "Fair Values", detail)
+            return sanity.Badge("fail", label, f"{detail} Last error: {error}")
+        return sanity.Badge("unknown", label, detail)
     try:
         age = max(0.0, moment - float(success_at))
     except (TypeError, ValueError):
-        return sanity.Badge("unknown", "Fair Values", "Unreadable estimate timestamp.")
+        return sanity.Badge("unknown", label, "Unreadable refresh timestamp.")
 
     if age < 3600:
         age_text = f"{int(age // 60)}m"
     else:
         age_text = f"{int(age // 3600)}h {int((age % 3600) // 60)}m"
-    detail = f"Estimates refreshed {age_text} ago."
+    detail = f"Last refreshed {age_text} ago."
     if error:
-        return sanity.Badge(
-            "fail", "Fair Values", f"{detail} Last refresh failed: {error}"
-        )
-    if age > FAIR_VALUE_REFRESH_WINDOW_HOURS * 3600:
+        return sanity.Badge("fail", label, f"{detail} Last error: {error}")
+    if age > window_hours * 3600:
         return sanity.Badge(
             "unknown",
-            "Fair Values",
-            f"{detail} Older than the {FAIR_VALUE_REFRESH_WINDOW_HOURS}h freshness window.",
+            label,
+            f"{detail} Older than the {window_hours}h freshness window.",
         )
-    return sanity.Badge("ok", "Fair Values", detail)
+    return sanity.Badge("ok", label, detail)
 
 
 def _pipeline_summary(sync_info: dict[str, Any]) -> str:
@@ -1114,13 +1117,24 @@ def render_header(store: SQLiteStore) -> None:
     sync_info["last_successful_sync_at"] = store.get_metadata("last_successful_sync_at")
     sync_info["last_sync_error"] = store.get_metadata("last_sync_error")
     sync_info["next_sync_at"] = store.get_metadata("next_sync_at")
-    sync_info["last_gurufocus_success_at"] = store.get_metadata(
-        "last_gurufocus_success_at"
-    )
-    sync_info["last_gurufocus_error"] = store.get_metadata("last_gurufocus_error")
+    for key in (
+        "last_stockanalysis_success_at",
+        "last_stockanalysis_error",
+        "last_gurufocus_success_at",
+        "last_gurufocus_error",
+        "last_hedgefollow_success_at",
+        "last_hedgefollow_error",
+    ):
+        sync_info[key] = store.get_metadata(key)
     badges = (
         live_sync_state(sync_info),
-        fair_value_state(sync_info),
+        provider_state(sync_info, label="StockAnalysis", key="stockanalysis"),
+        provider_state(
+            sync_info,
+            label="Fair Values (GuruFocus, ValueInvesting, VYNN, QuantaVal)",
+            key="gurufocus",
+        ),
+        provider_state(sync_info, label="HedgeFollow", key="hedgefollow"),
         sanity.compatibility(sanity.load_report(store)),
     )
     pills = "".join(
