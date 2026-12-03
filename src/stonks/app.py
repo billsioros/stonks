@@ -1047,6 +1047,44 @@ def live_sync_state(
     return sanity.Badge("ok", "Live Sync", f"{detail}{next_text}")
 
 
+FAIR_VALUE_REFRESH_WINDOW_HOURS = 24
+
+
+def fair_value_state(
+    sync_info: dict[str, Any], *, now: float | None = None
+) -> sanity.Badge:
+    """Show how old the published fair-value estimates are."""
+    moment = now if now is not None else time.time()
+    success_at = sync_info.get("last_gurufocus_success_at")
+    error = str(sync_info.get("last_gurufocus_error") or "").strip()
+    if not success_at:
+        detail = "No estimate age recorded."
+        if error:
+            detail = f"{detail} Last refresh failed: {error}"
+        return sanity.Badge("unknown", "Fair Values", detail)
+    try:
+        age = max(0.0, moment - float(success_at))
+    except (TypeError, ValueError):
+        return sanity.Badge("unknown", "Fair Values", "Unreadable estimate timestamp.")
+
+    if age < 3600:
+        age_text = f"{int(age // 60)}m"
+    else:
+        age_text = f"{int(age // 3600)}h {int((age % 3600) // 60)}m"
+    detail = f"Estimates refreshed {age_text} ago."
+    if error:
+        return sanity.Badge(
+            "fail", "Fair Values", f"{detail} Last refresh failed: {error}"
+        )
+    if age > FAIR_VALUE_REFRESH_WINDOW_HOURS * 3600:
+        return sanity.Badge(
+            "unknown",
+            "Fair Values",
+            f"{detail} Older than the {FAIR_VALUE_REFRESH_WINDOW_HOURS}h freshness window.",
+        )
+    return sanity.Badge("ok", "Fair Values", detail)
+
+
 def _pipeline_summary(sync_info: dict[str, Any]) -> str:
     """One quiet line of pipeline coverage stats for under the masthead badges."""
     try:
@@ -1082,6 +1120,7 @@ def render_header(store: SQLiteStore) -> None:
     sync_info["last_gurufocus_error"] = store.get_metadata("last_gurufocus_error")
     badges = (
         live_sync_state(sync_info),
+        fair_value_state(sync_info),
         sanity.compatibility(sanity.load_report(store)),
     )
     pills = "".join(

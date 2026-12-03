@@ -121,6 +121,42 @@ def test_healthy_badge_tells_you_when_the_next_sync_is() -> None:
     assert "Next attempt in 2m" in badge.detail
 
 
+def test_fair_value_state_is_ok_after_a_recent_refresh() -> None:
+    now = time.time()
+    info = {
+        "last_gurufocus_success_at": now - 3600,
+        "last_gurufocus_error": "",
+    }
+
+    badge = app.fair_value_state(info, now=now)
+
+    assert badge.level == "ok"
+    assert badge.label == "Fair Values"
+    assert "1h 0m ago" in badge.detail
+
+
+def test_fair_value_state_reports_a_failed_refresh_with_the_estimate_age() -> None:
+    now = time.time()
+    info = {
+        "last_gurufocus_success_at": now - 7200,
+        "last_gurufocus_error": "No agreeing public estimate",
+    }
+
+    badge = app.fair_value_state(info, now=now)
+
+    assert badge.level == "fail"
+    assert "2h 0m ago" in badge.detail
+    assert "No agreeing public estimate" in badge.detail
+
+
+def test_fair_value_state_without_a_refresh_is_unknown() -> None:
+    badge = app.fair_value_state({})
+
+    assert badge.level == "unknown"
+    assert badge.label == "Fair Values"
+    assert "No estimate age recorded" in badge.detail
+
+
 def test_masthead_shows_both_badges_and_no_hardcoded_sync_claim(
     tmp_path: Path, monkeypatch
 ) -> None:
@@ -129,6 +165,7 @@ def test_masthead_shows_both_badges_and_no_hardcoded_sync_claim(
     html = " ".join(str(md.value) for md in at.markdown)
     assert 'class="sk-badge sk-badge-unknown"' in html
     assert "Live Sync" in html
+    assert "Fair Values" in html
     assert "Checks pending" in html
     assert "Live Sync Active" not in html
 

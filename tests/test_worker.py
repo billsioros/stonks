@@ -39,9 +39,12 @@ def _stub_discount_rate(monkeypatch, rate: float = 0.11) -> None:
     monkeypatch.setattr("stonks.worker.current_discount_rate", lambda: rate)
 
 
-def _stub_largest_buys(monkeypatch, buys={"AAA": 1_000_000.0}) -> None:
+def _stub_largest_buys(monkeypatch, buys: dict[str, float] | None = None) -> None:
     """Keep the job offline: the real lookup scrapes HedgeFollow."""
-    monkeypatch.setattr("stonks.worker.fetch_largest_buys", lambda: buys)
+    monkeypatch.setattr(
+        "stonks.worker.fetch_largest_buys",
+        lambda: {"AAA": 1_000_000.0} if buys is None else buys,
+    )
 
 
 def test_job_persists_every_fetched_row(monkeypatch):
@@ -98,6 +101,29 @@ def test_job_keeps_last_known_gurufocus_values_when_refresh_is_throttled(
     assert rows[0]["lynch_fair_value"] == 120.0
     assert rows[0]["lynch_upside_pct"] == pytest.approx(0.0)
     assert rows[0]["eps_growth_10y_pct"] == 15.0
+
+
+def test_job_succeeds_using_stored_gurufocus_values_when_refresh_is_unavailable(
+    monkeypatch,
+):
+    store = _stub_store(monkeypatch)
+    _stub_discount_rate(monkeypatch)
+    _stub_largest_buys(monkeypatch)
+    monkeypatch.setattr(
+        "stonks.worker.fetch_rows",
+        lambda discount_rate=None: [{"symbol": "AAA", "price": 10.0}],
+    )
+    monkeypatch.setattr(worker, "enrich_gurufocus_values", lambda s: 0)
+
+    job()
+
+    store.save_metadata.assert_any_call("last_sync_status", "success")
+    errors = [
+        call.args[1]
+        for call in store.save_metadata.call_args_list
+        if call.args[0] == "last_sync_error"
+    ]
+    assert not any("GuruFocus" in error for error in errors)
 
 
 def test_sanity_log_flags_an_unverifiable_check(monkeypatch, caplog):

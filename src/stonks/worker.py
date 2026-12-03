@@ -255,7 +255,7 @@ def enrich_gurufocus_values(
     fetch: GuruFetch = gurufocus.fetch_values,
     max_symbols: int = GURUFOCUS_MAX_SYMBOLS,
 ) -> int:
-    """Copy GuruFocus's published fair values onto the default-screen rows.
+    """Copy published fair values onto the default-screen rows.
 
     A failed browser session leaves the current values alone. The sanity report
     will then fail because the reference columns stay empty, rather than treating
@@ -272,13 +272,13 @@ def enrich_gurufocus_values(
     try:
         fetched = fetch(list(by_symbol))
     except Exception as exc:
-        logger.exception("GuruFocus reference fetch failed")
+        logger.exception("Fair-value reference fetch failed")
         try:
             store.save_metadata(
-                "last_gurufocus_error", f"GuruFocus reference fetch failed: {exc}"
+                "last_gurufocus_error", f"Fair-value reference fetch failed: {exc}"
             )
         except Exception:
-            logger.exception("GuruFocus health metadata could not be saved")
+            logger.exception("Fair-value health metadata could not be saved")
         return 0
     updated = 0
     usable_values = False
@@ -304,10 +304,10 @@ def enrich_gurufocus_values(
         else:
             store.save_metadata(
                 "last_gurufocus_error",
-                "GuruFocus returned no usable fair values",
+                "No agreeing fair-value estimate from public sources",
             )
     except Exception:
-        logger.exception("GuruFocus health metadata could not be saved")
+        logger.exception("Fair-value health metadata could not be saved")
     return updated
 
 
@@ -462,19 +462,19 @@ def job() -> None:
             enriched = enrich_gurufocus_values(store)
             if enriched:
                 logger.info(
-                    "🧠 GuruFocus fair values refreshed for %s symbols", enriched
+                    "🧠 Reference fair values refreshed for %s symbols", enriched
+                )
+            else:
+                logger.warning(
+                    "⚠️ No new agreeing reference values; keeping stored fair values"
                 )
         except Exception:
             logger.exception("GuruFocus enrichment could not be applied")
-            enriched = 0
-        if hedgefollow_error is not None or not enriched:
-            if hedgefollow_error is not None and not enriched:
-                error = f"{hedgefollow_error}; GuruFocus fair-value enrichment returned no values"
-            elif hedgefollow_error is not None:
-                error = hedgefollow_error
-            else:
-                error = "GuruFocus fair-value enrichment returned no values"
-            _record_sync_outcome(store, attempted_at, "failed", error)
+        # GuruFocus is optional enrichment: the snapshot restore above keeps the
+        # last published values in the rows, so a blocked refresh must not fail
+        # the core StockAnalysis sync or hide the fresh prices behind an error.
+        if hedgefollow_error is not None:
+            _record_sync_outcome(store, attempted_at, "failed", hedgefollow_error)
             return
         _record_sync_outcome(store, attempted_at, "success", "")
 

@@ -79,6 +79,54 @@ def test_parse_values_never_turns_a_bot_challenge_into_zero() -> None:
     assert values == GuruFocusValues(None, None, None)
 
 
+@pytest.mark.parametrize(
+    ("meta", "expected"),
+    [
+        (
+            (
+                "What is the fair value of NVIDIA? As of 2026-12-03, the Fair Value of "
+                "NVIDIA Corp (NVDA) is 234.71 USD. Is NVIDIA a good investment?"
+            ),
+            {"lynch_fair_value": 234.71},
+        ),
+        (
+            (
+                "What is NVIDIA&#39;s DCF valuation? The Discounted Cash Flow (DCF) "
+                "value of NVIDIA Corp (NVDA) is 197.53 USD Is NVIDIA a buy or a sell?"
+            ),
+            {"dcf_fair_value": 197.53},
+        ),
+        (
+            (
+                "VYNN valued NVIDIA at $364.34 a share on 18 Oct 2026, against a price "
+                "of $214.13. See the DCF, the cost of capital, the sensitivity table."
+            ),
+            {"dcf_fair_value": 364.34},
+        ),
+        (
+            (
+                "NVDA Peter Lynch Valuation. Snapshot fair value $293.71 vs $125.53 "
+                "price (134.0% implied upside). Explore saved inputs and calculation steps."
+            ),
+            {"lynch_fair_value": 293.71},
+        ),
+        (
+            (
+                "NVDA intrinsic value is $239.58 vs a price of $217.23 (+10.3%, "
+                "undervalued) using the Discounted Cash Flow (DCF) model at a 15.3% WACC. Free."
+            ),
+            {"dcf_fair_value": 239.58},
+        ),
+    ],
+)
+def test_parse_fallback_values_reads_public_estimate_pages(
+    meta: str, expected: dict[str, float]
+) -> None:
+    html = f'<html><head><meta name="description" content="{meta}" /></head></html>'
+
+    assert gurufocus.parse_fallback_values(html) == expected
+
+
 def test_values_to_row_copies_reference_values_and_recomputes_upsides() -> None:
     row = {"symbol": "NVDA", "price": 150.0, "eps_growth_10y_pct": None}
     values = GuruFocusValues(238.78, 158.98, 55.6)
@@ -101,6 +149,89 @@ def test_values_to_row_ignores_missing_references() -> None:
     updated = gurufocus.values_to_row(row, GuruFocusValues(None, None, None))
 
     assert updated == row
+
+
+VI_DCF_HTML = (
+    '<meta name="description" content="What is NVIDIA&#39;s DCF valuation? The '
+    'Discounted Cash Flow (DCF) value of NVIDIA Corp (NVDA) is 197.53 USD" />'
+)
+VI_LYNCH_HTML = (
+    '<meta name="description" content="What is the fair value of NVIDIA? As of '
+    '2026-12-03, the Fair Value of NVIDIA Corp (NVDA) is 234.71 USD" />'
+)
+VYNN_HTML = (
+    '<meta name="description" content="VYNN valued NVIDIA at $364.34 a share on '
+    '18 Oct 2026, against a price of $214.13." />'
+)
+QUANT_DCF_HTML = (
+    '<meta name="description" content="NVDA intrinsic value is $239.58 vs a price '
+    'of $217.23 (+10.3%, undervalued) using the Discounted Cash Flow (DCF) model." />'
+)
+QUANT_LYNCH_HTML = (
+    '<meta name="description" content="NVDA Peter Lynch Valuation. Snapshot fair '
+    'value $293.71 vs $125.53 price (134.0% implied upside)." />'
+)
+
+
+def test_fetch_values_uses_only_agreeing_fallback_estimates() -> None:
+    challenge = "Title: Just a moment...\nEnable JavaScript and cookies to continue"
+
+    def loader(symbols: list[str]) -> dict[str, tuple[str, str]]:
+        return {"NVDA": (challenge, challenge)}
+
+    def fallback_loader(symbol: str) -> list[str]:
+        return [
+            VI_DCF_HTML,
+            VI_LYNCH_HTML,
+            VYNN_HTML,
+            QUANT_DCF_HTML,
+            QUANT_LYNCH_HTML,
+        ]
+
+    values = gurufocus.fetch_values(
+        ["NVDA"], loader=loader, fallback_loader=fallback_loader
+    )
+
+    assert values["NVDA"].dcf_fair_value == pytest.approx(218.555, abs=0.01)
+    assert values["NVDA"].lynch_fair_value is None
+    assert values["NVDA"].eps_growth_10y_pct is None
+
+
+def test_fetch_values_rejects_an_unconfirmed_single_fallback() -> None:
+    challenge = "Title: Just a moment..."
+
+    values = gurufocus.fetch_values(
+        ["NVDA"],
+        loader=lambda symbols: {"NVDA": (challenge, challenge)},
+        fallback_loader=lambda symbol: [VI_DCF_HTML],
+    )
+
+    assert values["NVDA"] == GuruFocusValues(None, None, None)
+
+
+def test_load_fallback_pages_reads_all_public_sources(monkeypatch) -> None:
+    calls: list[tuple[str, dict[str, str]]] = []
+
+    class Response:
+        text = VI_DCF_HTML
+
+        def raise_for_status(self) -> None:
+            return None
+
+    def fake_get(url: str, *, headers: dict[str, str], timeout: float) -> Response:
+        calls.append((url, headers))
+        return Response()
+
+    monkeypatch.setattr(gurufocus.httpx, "get", fake_get)
+
+    pages = gurufocus.load_fallback_pages("NVDA")
+
+    assert len(pages) == 5
+    assert [url for url, _ in calls] == [
+        template.format(symbol="nvda" if "vynnai.com" in template else "NVDA")
+        for template in gurufocus.FALLBACK_URLS
+    ]
+    assert all("User-Agent" in headers for _, headers in calls)
 
 
 def test_fetch_values_uses_the_supplied_page_loader() -> None:

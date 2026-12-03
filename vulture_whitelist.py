@@ -148,8 +148,7 @@ WhatIfResult.after_total  # noqa: B018
 
 buy_opportunity  # noqa: B018, F821
 get_buy_opportunities  # noqa: B018, F821
-from stonks.gurufocus import PageLoader, is_rendered_challenge, load_pages_jina
+from stonks.gurufocus import is_rendered_challenge, load_pages_jina  # noqa: E402
 
-PageLoader  # noqa: B018
 is_rendered_challenge  # noqa: B018
 load_pages_jina  # noqa: B018
