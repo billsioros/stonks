@@ -2,6 +2,42 @@
 
 <!-- version list -->
 
+## v2.16.0 (2026-12-04)
+
+### Features
+
+- Add internal valuation ranges and source links
+  ([#18](https://github.com/billsioros/stonks/pull/18),
+  [`668d5a5`](https://github.com/billsioros/stonks/commit/668d5a5c08e99417d31c00fcbf36d8ad6555693f))
+
+- Internal fair-value ranges and source links ([#18](https://github.com/billsioros/stonks/pull/18),
+  [`668d5a5`](https://github.com/billsioros/stonks/commit/668d5a5c08e99417d31c00fcbf36d8ad6555693f))
+
+- **gurufocus**: Add fallback page-loader chain and provider health metadata
+  ([#18](https://github.com/billsioros/stonks/pull/18),
+  [`668d5a5`](https://github.com/billsioros/stonks/commit/668d5a5c08e99417d31c00fcbf36d8ad6555693f))
+
+- **gurufocus**: Keep only agreeing public sources and per-provider badges
+  ([#18](https://github.com/billsioros/stonks/pull/18),
+  [`668d5a5`](https://github.com/billsioros/stonks/commit/668d5a5c08e99417d31c00fcbf36d8ad6555693f))
+
+- **gurufocus**: Pace public requests and keep fair-value bases apart
+  ([#18](https://github.com/billsioros/stonks/pull/18),
+  [`668d5a5`](https://github.com/billsioros/stonks/commit/668d5a5c08e99417d31c00fcbf36d8ad6555693f))
+
+- **gurufocus**: Use zero-config public fair-value fallbacks
+  ([#18](https://github.com/billsioros/stonks/pull/18),
+  [`668d5a5`](https://github.com/billsioros/stonks/commit/668d5a5c08e99417d31c00fcbf36d8ad6555693f))
+
+- **gurufocus-robust-fetch**: Zero-config fair-value fallbacks and freshness badge
+  ([#18](https://github.com/billsioros/stonks/pull/18),
+  [`668d5a5`](https://github.com/billsioros/stonks/commit/668d5a5c08e99417d31c00fcbf36d8ad6555693f))
+
+- **screener**: Plainer valuation columns with header tooltips
+  ([#18](https://github.com/billsioros/stonks/pull/18),
+  [`668d5a5`](https://github.com/billsioros/stonks/commit/668d5a5c08e99417d31c00fcbf36d8ad6555693f))
+
+
 ## v2.15.1 (2026-12-02)
 
 ### Bug Fixes
