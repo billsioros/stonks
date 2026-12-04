@@ -21,7 +21,11 @@ from typing import Any
 
 import httpx
 
-from stonks.valuation import upside_pct
+try:
+    import cloudscraper
+except ImportError:  # pragma: no cover - optional before dependency sync
+    cloudscraper = None  # type: ignore[assignment]
+
 
 DCF_URL = "https://www.gurufocus.com/term/intrinsic-value-dcf-earnings-based/{symbol}"
 LYNCH_URL = "https://www.gurufocus.com/term/peter-lynch-fair-value/{symbol}"
@@ -51,6 +55,7 @@ MAX_RATE_LIMIT_SLEEP_SECONDS = 30.0
 REQUEST_PACING_SECONDS = float(os.getenv("GURUFOCUS_REQUEST_PACING_SECONDS", "1.0"))
 
 logger = logging.getLogger("stonks.gurufocus")
+_cloudscraper_session: Any = None
 
 
 class RateLimitedError(RuntimeError):
@@ -219,32 +224,6 @@ def parse_fallback_values(html: str) -> dict[str, float]:
     return values
 
 
-def values_to_row(row: Mapping[str, Any], values: GuruFocusValues) -> dict[str, Any]:
-    """Apply published values to a screener row without mutating the source."""
-    updated = dict(row)
-    if values.dcf_fair_value is not None:
-        updated["dcf_fair_value"] = values.dcf_fair_value
-        updated["dcf_upside_pct"] = upside_pct(values.dcf_fair_value, row.get("price"))
-        if values.dcf_source:
-            updated["dcf_fair_value_source"] = values.dcf_source
-        # The guru_* columns are the operating-basis reference; a fallback value
-        # from another accounting basis must never be written into them.
-        if values.dcf_source == SOURCE_GURUFOCUS:
-            updated["guru_dcf_fair_value"] = values.dcf_fair_value
-    if values.lynch_fair_value is not None:
-        updated["lynch_fair_value"] = values.lynch_fair_value
-        updated["lynch_upside_pct"] = upside_pct(
-            values.lynch_fair_value, row.get("price")
-        )
-        if values.lynch_source:
-            updated["lynch_fair_value_source"] = values.lynch_source
-        if values.lynch_source == SOURCE_GURUFOCUS:
-            updated["guru_lynch_fair_value"] = values.lynch_fair_value
-    if values.eps_growth_10y_pct is not None:
-        updated["eps_growth_10y_pct"] = values.eps_growth_10y_pct
-    return updated
-
-
 def load_fallback_pages(symbol: str) -> list[str]:
     """Read the public valuation pages for one symbol without any credentials."""
     pages: list[str] = []
@@ -305,8 +284,45 @@ def _load_pages_jina(symbols: Sequence[str]) -> dict[str, tuple[str, str]]:
 
 
 def load_pages(symbols: Sequence[str]) -> dict[str, tuple[str, str]]:
-    """Read the GuruFocus term pages through the public reader proxy."""
-    return _load_pages_jina(symbols)
+    """Try direct pages in one reused scraper session, then use the Jina reader."""
+    direct = _load_pages_cloudscraper(symbols)
+    missing = [symbol for symbol in symbols if symbol not in direct]
+    if not missing:
+        return direct
+    return {**_load_pages_jina(missing), **direct}
+
+
+def _load_pages_cloudscraper(
+    symbols: Sequence[str],
+) -> dict[str, tuple[str, str]]:
+    """Fetch direct pages with one persistent cloudscraper session when installed."""
+    global _cloudscraper_session
+    if cloudscraper is None:
+        return {}
+    if _cloudscraper_session is None:
+        _cloudscraper_session = cloudscraper.create_scraper()
+    pages: dict[str, tuple[str, str]] = {}
+    for symbol in symbols:
+        rendered: list[str] = []
+        for template in (DCF_URL, LYNCH_URL):
+            _pace()
+            try:
+                response = _cloudscraper_session.get(
+                    template.format(symbol=symbol), timeout=REQUEST_TIMEOUT_SECONDS
+                )
+                response.raise_for_status()
+            except Exception as exc:  # noqa: BLE001 - optional scraper raises requests errors
+                logger.debug("Direct GuruFocus request failed for %s: %s", symbol, exc)
+                rendered = []
+                break
+            page = response.text
+            if _is_rendered_challenge(page):
+                rendered = []
+                break
+            rendered.append(page)
+        if len(rendered) == 2:
+            pages[symbol] = (rendered[0], rendered[1])
+    return pages
 
 
 def fetch_values(

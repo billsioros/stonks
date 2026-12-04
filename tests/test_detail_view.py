@@ -171,6 +171,11 @@ def test_detail_overview_renders_the_card_layout() -> None:
         assert not at.exception
         rendered = " ".join(str(el.proto.body) for el in at.get("html"))
         assert 'class="sk-page-ticker"' in rendered
+        assert 'href="https://stockanalysis.com/stocks/zzdet/"' in rendered
+        assert (
+            'href="https://www.gurufocus.com/term/'
+            'intrinsic-value-dcf-earnings-based/ZZDET"' in rendered
+        )
         assert 'class="sk-symbol"' in rendered
         assert 'class="sk-range-track"' in rendered
         assert 'class="sk-pills"' in rendered
@@ -264,39 +269,3 @@ def test_chart_range_switch_reads_the_selected_span() -> None:
     finally:
         for key in keys:
             store.cache_delete(key)
-
-
-def test_fair_value_basis_cells_name_the_accounting_basis() -> None:
-    from stonks.detail_view import _fair_value_basis_cells
-
-    row = {
-        "dcf_fair_value": 197.53,
-        "dcf_fair_value_source": "valueinvesting",
-        "guru_dcf_fair_value": 217.53,
-        "lynch_fair_value": 234.71,
-        "lynch_fair_value_source": "valueinvesting",
-        "guru_lynch_fair_value": 158.98,
-    }
-
-    cells = dict(_fair_value_basis_cells(row))
-
-    assert cells["DCF basis"] == "ValueInvesting (GAAP)"
-    assert cells["Lynch basis"] == "ValueInvesting (GAAP)"
-    assert cells["GuruFocus Lynch (ex-NRI)"] == "158.98"
-    assert cells["Lynch basis spread"] == "+47.63%"
-
-
-def test_fair_value_basis_cells_do_not_duplicate_a_gurufocus_value() -> None:
-    from stonks.detail_view import _fair_value_basis_cells
-
-    cells = dict(
-        _fair_value_basis_cells(
-            {
-                "lynch_fair_value": 158.98,
-                "lynch_fair_value_source": "gurufocus",
-                "guru_lynch_fair_value": 158.98,
-            }
-        )
-    )
-
-    assert cells == {"Lynch basis": "GuruFocus (ex-NRI)"}

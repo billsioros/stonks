@@ -7,9 +7,10 @@ import random
 import sqlite3
 import time
 from collections.abc import Callable, Sequence
+from datetime import UTC, datetime
 from typing import Any
 
-from stonks import alerts, gurufocus, sanity
+from stonks import alerts, businessquant, gurufocus, sanity
 from stonks.alerts import buy_opportunity_alerts, daily_move_alerts, evaluate_alerts
 from stonks.config import (
     DATA_DIR,
@@ -27,7 +28,7 @@ from stonks.hedgefollow import (
 from stonks.presets import default_screen
 from stonks.stockanalysis import current_discount_rate, fetch_rows
 from stonks.store import SQLiteStore, is_stock_row
-from stonks.valuation import upside_pct
+from stonks.valuation import gurufocus_lynch_fair_value, lynch_fair_value
 
 logging.basicConfig(
     level=logging.INFO,
@@ -49,69 +50,6 @@ RETRY_DELAYS_MINUTES = (1, 2, 4, 8, 15)
 RETRY_JITTER_SECONDS = 10.0
 
 _now = time.time
-
-
-# Published GuruFocus values are reference data: keep the last good snapshot
-# when a rate-limited refresh cannot repopulate them after replace_stocks().
-_GURU_REFERENCE_FIELDS = ("guru_dcf_fair_value", "guru_lynch_fair_value")
-_GURU_CARRY_FIELDS = (
-    "dcf_fair_value",
-    "guru_dcf_fair_value",
-    "lynch_fair_value",
-    "guru_lynch_fair_value",
-    "eps_growth_10y_pct",
-    "dcf_fair_value_source",
-    "lynch_fair_value_source",
-)
-_FAIR_VALUE_UPSIDE_FIELDS = {
-    "dcf_fair_value": "dcf_upside_pct",
-    "lynch_fair_value": "lynch_upside_pct",
-}
-
-
-def _gurufocus_snapshot(store: SQLiteStore) -> dict[str, dict[str, Any]]:
-    """Read the last published GuruFocus values before the snapshot is replaced."""
-    rows, _, _ = store.get_stocks(
-        filters=default_screen()["filters"], page_size=GURUFOCUS_MAX_SYMBOLS
-    )
-    snapshot: dict[str, dict[str, Any]] = {}
-    for row in rows:
-        symbol = row.get("symbol")
-        if not symbol or not any(
-            row.get(field) is not None for field in _GURU_REFERENCE_FIELDS
-        ):
-            continue
-        snapshot[symbol] = {
-            field: row[field]
-            for field in _GURU_CARRY_FIELDS
-            if row.get(field) is not None
-        }
-    return snapshot
-
-
-def _restore_gurufocus_values(
-    rows: list[dict[str, Any]], snapshot: dict[str, dict[str, Any]]
-) -> None:
-    """Reapply published values and recompute upsides against the fresh price."""
-    for row in rows:
-        symbol = row.get("symbol")
-        if not isinstance(symbol, str):
-            continue
-        carried = snapshot.get(symbol)
-        if not carried:
-            continue
-        for fair_field, upside_field in _FAIR_VALUE_UPSIDE_FIELDS.items():
-            fair_value = carried.get(fair_field)
-            if fair_value is not None:
-                row[fair_field] = fair_value
-                row[upside_field] = upside_pct(fair_value, row.get("price"))
-            # Keep the accounting basis attached to the value being carried.
-            source_field = f"{fair_field}_source"
-            if carried.get(source_field) is not None:
-                row[source_field] = carried[source_field]
-        for field in (*_GURU_REFERENCE_FIELDS, "eps_growth_10y_pct"):
-            if row.get(field) is None and field in carried:
-                row[field] = carried[field]
 
 
 def _watched_rows(store: SQLiteStore, symbols: set[str]) -> dict[str, dict[str, Any]]:
@@ -261,11 +199,7 @@ def enrich_gurufocus_values(
     fetch: GuruFetch = gurufocus.fetch_values,
     max_symbols: int = GURUFOCUS_MAX_SYMBOLS,
 ) -> int:
-    """Copy published fair values onto the default-screen rows.
-
-    A blocked fetch leaves the current values alone; the previously stored
-    reference values keep serving as cross-checks until a refresh succeeds.
-    """
+    """Record public valuation pages as provider checks only."""
     rows, _, _ = store.get_stocks(
         filters=default_screen()["filters"], page_size=max_symbols
     )
@@ -297,11 +231,58 @@ def enrich_gurufocus_values(
         row = by_symbol.get(symbol)
         if row is None:
             continue
-        updated_row = gurufocus.values_to_row(row, values)
-        if updated_row == row:
-            continue
-        store.save_stock(symbol, updated_row)
-        updated += 1
+        internal = {
+            item["model"]: item for item in store.get_internal_estimates(symbol)
+        }
+        observations = (
+            (
+                "dcf",
+                values.dcf_fair_value,
+                values.dcf_source,
+                "gf_dcf"
+                if values.dcf_source == gurufocus.SOURCE_GURUFOCUS
+                else "vi_growth_exit_5y",
+            ),
+            (
+                "lynch",
+                values.lynch_fair_value,
+                values.lynch_source,
+                "gf_lynch"
+                if values.lynch_source == gurufocus.SOURCE_GURUFOCUS
+                else "vi_lynch",
+            ),
+        )
+        for _label, published, source, model in observations:
+            if published is None or source is None:
+                continue
+            estimate = internal.get(model)
+            internal_value = estimate.get("value") if estimate else None
+            comparable = bool(
+                estimate
+                and row.get("currency", "USD") == "USD"
+                and (
+                    not estimate.get("currency")
+                    or not row.get("currency")
+                    or estimate.get("currency") == row.get("currency")
+                )
+            )
+            if not comparable:
+                status = "not comparable" if estimate else "unavailable"
+            elif internal_value is None or internal_value <= 0:
+                status = "unavailable"
+            else:
+                variance = abs(published / internal_value - 1) * 100
+                status = "aligned" if variance <= 20 else "divergent"
+            store.save_valuation_provider_check(
+                symbol,
+                source,
+                model,
+                published,
+                observed_at=_now(),
+                internal_value=internal_value if comparable else None,
+                status=status,
+            )
+            updated += 1
     try:
         if usable:
             store.save_metadata("last_gurufocus_success_at", str(_now()))
@@ -408,7 +389,6 @@ def job() -> None:
         store.prune_news()
         held = set(store.get_position_symbols())
         stored = _watched_rows(store, set(store.get_monitored_symbols()))
-        gurufocus_snapshot = _gurufocus_snapshot(store)
         priced = {
             symbol
             for symbol, row in stored.items()
@@ -494,26 +474,114 @@ def job() -> None:
             for symbol in sorted(held)
             if symbol in stored and symbol not in fetched_symbols
         )
-        _restore_gurufocus_values(rows, gurufocus_snapshot)
         store.replace_stocks(rows)
+        calculated_at = _now()
+        input_date = datetime.fromtimestamp(calculated_at, UTC).date().isoformat()
+        revenue_estimates: dict[str, list[dict[str, Any]]] = {}
+        if os.getenv("BUSINESSQUANT_API_KEY"):
+            for row in rows:
+                symbol = row.get("symbol")
+                if not isinstance(symbol, str):
+                    continue
+                if not store.claim_provider_call(
+                    "businessquant", limit=30, call_date=input_date
+                ):
+                    break
+                try:
+                    revenue_estimates[symbol] = (
+                        businessquant.fetch_annual_revenue_estimates(symbol)
+                    )
+                except Exception:
+                    logger.exception(
+                        "Business Quant revenue estimates failed for %s", symbol
+                    )
+        for row in rows:
+            symbol = row.get("symbol")
+            if not isinstance(symbol, str):
+                continue
+            store.save_internal_estimate(
+                symbol,
+                "gf_dcf",
+                row.get("dcf_fair_value"),
+                model_version="gf-earnings-dcf-v2",
+                currency=row.get("currency"),
+                input_snapshot={
+                    "eps_ttm": row.get("eps_ttm"),
+                    "eps_growth_10y_pct": row.get("eps_growth_10y_pct"),
+                    "eps_growth_5y_pct": row.get("eps_growth_5y_pct"),
+                    "growth_rate_used_pct": row.get("dcf_growth_rate_pct"),
+                    "growth_period_years": row.get("dcf_growth_period_years"),
+                    "discount_rate_pct": row.get("dcf_discount_rate_pct"),
+                },
+                input_date=input_date,
+                calculated_at=calculated_at,
+            )
+            eps = row.get("eps_ttm")
+            gf_lynch = gurufocus_lynch_fair_value(
+                eps,
+                row.get("ebitda_growth_5y_pct"),
+                net_income_growth_5y_pct=row.get("net_income_growth_5y_pct"),
+                industry=row.get("industry"),
+            )
+            vi_lynch = lynch_fair_value(eps, row.get("net_income_growth_5y_pct"))
+            for model, value, inputs in (
+                (
+                    "gf_lynch",
+                    gf_lynch,
+                    {
+                        "eps_ttm": eps,
+                        "ebitda_growth_5y_pct": row.get("ebitda_growth_5y_pct"),
+                        "net_income_growth_5y_pct": row.get("net_income_growth_5y_pct"),
+                        "industry": row.get("industry"),
+                    },
+                ),
+                (
+                    "vi_lynch",
+                    vi_lynch,
+                    {
+                        "eps_ttm": eps,
+                        "net_income_growth_5y_pct": row.get("net_income_growth_5y_pct"),
+                    },
+                ),
+                (
+                    "vi_growth_exit_5y",
+                    None,
+                    {
+                        "businessquant_revenue_estimates": revenue_estimates.get(
+                            symbol, []
+                        ),
+                        "unavailable": "five-year independent revenue forecast and exit assumptions missing",
+                    },
+                ),
+            ):
+                store.save_internal_estimate(
+                    symbol,
+                    model,
+                    value,
+                    model_version=f"{model}-v1",
+                    currency=row.get("currency"),
+                    input_snapshot=inputs,
+                    input_date=input_date,
+                    calculated_at=calculated_at,
+                )
         store.save_metadata("universe_size", len(rows))
         _record_provider_health(store, "stockanalysis")
         try:
             enriched = enrich_gurufocus_values(store)
             if enriched:
                 logger.info(
-                    "🧠 Reference fair values refreshed for %s symbols", enriched
+                    "🧠 Provider valuation checks refreshed: %s checks", enriched
                 )
             else:
-                logger.warning("⚠️ No new reference values; keeping stored fair values")
+                logger.warning("⚠️ No provider valuation checks refreshed")
         except Exception:
             logger.exception("GuruFocus enrichment could not be applied")
-        # GuruFocus is optional enrichment: the snapshot restore above keeps the
-        # last published values in the rows, so a blocked refresh must not fail
-        # the core StockAnalysis sync or hide the fresh prices behind an error.
+        # Provider checks are optional and live separately; a blocked refresh
+        # must not fail the core StockAnalysis sync.
         if hedgefollow_error is not None:
             _record_sync_outcome(store, attempted_at, "failed", hedgefollow_error)
             return
+        rows, _, _ = store.get_stocks(page_size=max(1, len(rows)))
         _record_sync_outcome(store, attempted_at, "success", "")
 
         changed = _record_change_alerts(store, priced, previous, rows)

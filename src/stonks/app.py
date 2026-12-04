@@ -50,6 +50,7 @@ from stonks.portfolio import (
     validate_lot,
 )
 from stonks.presets import POPULAR_SCREENS, default_screen
+from stonks.source_links import gurufocus_url, stockanalysis_url
 from stonks.store import SQLiteStore, is_stock_row
 
 # Bumping this resets every keyed filter widget when a screen is loaded, so a
@@ -361,6 +362,18 @@ h2 { border-bottom: 1px solid var(--border-color); padding-bottom: 8px; }
     color: var(--text-secondary);
     font-size: 0.95rem;
     font-weight: 500;
+}
+.sk-source-links {
+    display: inline-flex;
+    gap: 0.75rem;
+    font-size: 0.8rem;
+}
+.sk-source-links a {
+    color: var(--accent-primary);
+    text-decoration: none;
+}
+.sk-source-links a:hover {
+    text-decoration: underline;
 }
 .sk-symbol {
     background: var(--bg-card);
@@ -939,6 +952,26 @@ def _format_display_frame(frame: pd.DataFrame) -> pd.DataFrame:
             display[col] = display[col].apply(_fmt_cyclical_risk)
         elif col == "Market Cap":
             display[col] = display[col].apply(_fmt_market_cap)
+        elif (
+            col.endswith(("Upside Low %", "Upside High %"))
+            and col.startswith(("DCF", "Lynch"))
+        ) or col in (
+            "DCF Fair Value Low",
+            "DCF Fair Value High",
+            "Lynch Fair Value Low",
+            "Lynch Fair Value High",
+        ):
+            is_upside = "Upside" in col
+            display[col] = display.apply(
+                lambda row, column=col, upside=is_upside: (
+                    "Unavailable"
+                    if pd.isna(row[column])
+                    else _fmt_pct(row[column])
+                    if upside
+                    else _fmt_number(row[column], 2)
+                ),
+                axis=1,
+            )
         elif col in ("PT Upside", "DCF Upside %", "Lynch Upside %", "Avg Upside %"):
             display[col] = display[col].apply(_fmt_upside)
         elif col == "Short-Term Liquidity":
@@ -947,6 +980,8 @@ def _format_display_frame(frame: pd.DataFrame) -> pd.DataFrame:
             display[col] = display[col].apply(_fmt_model_agreement)
         elif col == "Portfolio Correlation":
             display[col] = display[col].apply(_fmt_correlation)
+        elif col in ("DCF Upside Range", "Lynch Upside Range"):
+            continue
         elif "%" in col or "Upside" in col or "Short" in col:
             display[col] = display[col].apply(_fmt_pct)
         elif col in (
@@ -963,6 +998,29 @@ def _format_display_frame(frame: pd.DataFrame) -> pd.DataFrame:
         ):
             display[col] = display[col].apply(lambda x: _fmt_number(x, 2))
     return display
+
+
+def _valuation_range_text(row: dict[str, Any] | pd.Series, prefix: str) -> str:
+    """Render both model-spread endpoints, including for a single estimate."""
+    count = row.get(f"{prefix}_model_count", 0)
+    if _is_missing(count) or count == 0:
+        return "Unavailable"
+    low = row.get(f"{prefix}_fair_value_low")
+    high = row.get(f"{prefix}_fair_value_high")
+    if _is_missing(low) or _is_missing(high):
+        return "Unavailable"
+    return f"{_fmt_number(low, 2)} – {_fmt_number(high, 2)}"
+
+
+def _valuation_upside_range_text(row: dict[str, Any] | pd.Series, prefix: str) -> str:
+    """Render upside endpoints consistently with the fair-value range."""
+    count = row.get(f"{prefix}_model_count", 0)
+    low = row.get(f"{prefix}_upside_low_pct")
+    high = row.get(f"{prefix}_upside_high_pct")
+    if _is_missing(count) or count == 0 or _is_missing(low) or _is_missing(high):
+        return "Unavailable"
+    low_text = _fmt_pct(low)
+    return f"{low_text} – {_fmt_pct(high)}"
 
 
 # Green, blue and amber tints grade how many of the five buy signals line up.
@@ -1414,11 +1472,20 @@ def _column_help_config(
         COLUMN_DISPLAY_NAMES.get(column, column): text
         for column, text in COLUMN_HELP.items()
     }
-    return {
-        label: st.column_config.Column(label, help=help_by_label[label])
-        for label in display_columns
-        if label in help_by_label
-    }
+    config: dict[str, Any] = {}
+    for label in display_columns:
+        if label not in help_by_label:
+            continue
+        if label in {"StockAnalysis", "GuruFocus"}:
+            config[label] = st.column_config.LinkColumn(
+                label,
+                width="small",
+                display_text="Open",
+                help=help_by_label[label],
+            )
+        else:
+            config[label] = st.column_config.Column(label, help=help_by_label[label])
+    return config
 
 
 def _sync_time_text(raw: str | None) -> str:
@@ -1566,12 +1633,24 @@ def render_screener_table() -> None:
         ]
     else:
         visible_cols = [c for c in preset_cols]
+    visible_cols = list(
+        dict.fromkeys([*visible_cols, "stockanalysis_link", "gurufocus_link"])
+    )
 
     if not page_rows:
         st.info("No stocks to display. Run the worker to populate data.")
         return
 
     page_df = pd.DataFrame(page_rows)
+    page_df["stockanalysis_link"] = page_df["symbol"].map(stockanalysis_url)
+    page_df["gurufocus_link"] = page_df["symbol"].map(gurufocus_url)
+    for prefix in ("dcf", "lynch"):
+        page_df[f"{prefix}_fair_value_range"] = page_df.apply(
+            lambda row, key=prefix: _valuation_range_text(row, key), axis=1
+        )
+        page_df[f"{prefix}_upside_range"] = page_df.apply(
+            lambda row, key=prefix: _valuation_upside_range_text(row, key), axis=1
+        )
 
     raw_symbols = [row.get("symbol") for row in page_rows]
 

@@ -24,6 +24,7 @@ from stonks.detail_parse import (
     parse_statement,
     parse_statistics,
 )
+from stonks.source_links import gurufocus_url, stockanalysis_url
 from stonks.store import SQLiteStore
 
 SECTIONS = ("Overview", "Financials", "Statistics", "Metrics", "Forecast")
@@ -34,15 +35,6 @@ STATEMENT_LABELS = {
     "ratios": "Ratios",
 }
 METRICS_KEYS = ("ratios", "evRatios", "margins", "shares")
-
-# Fair values are only comparable within one accounting basis. GuruFocus
-# publishes an ex-non-recurring-items basis; the fallback providers publish GAAP
-# trailing-twelve-months figures.
-SOURCE_LABELS = {
-    "gurufocus": "GuruFocus (ex-NRI)",
-    "valueinvesting": "ValueInvesting (GAAP)",
-}
-
 
 # ── Formatting helpers ───────────────────────────────────────────────
 
@@ -145,10 +137,19 @@ def render_detail_page(store: SQLiteStore, symbol: str) -> None:
     row = _store_row(store, symbol)
 
     name = row.get("description") or symbol
+    links_html = (
+        '<span class="sk-source-links">'
+        f'<a href="{html.escape(stockanalysis_url(symbol), quote=True)}" '
+        'target="_blank" rel="noopener noreferrer">StockAnalysis</a>'
+        f'<a href="{html.escape(gurufocus_url(symbol), quote=True)}" '
+        'target="_blank" rel="noopener noreferrer">GuruFocus</a>'
+        "</span>"
+    )
     _html(
         f'<div class="sk-page-head">'
         f'<span class="sk-page-ticker">{_esc(symbol)}</span>'
         f'<span class="sk-page-name">{_esc(name)}</span>'
+        f"{links_html}"
         f"</div>"
     )
     stamp_col, refresh_col = st.columns([4, 1])
@@ -351,42 +352,42 @@ def _render_news(items: list[dict[str, Any]]) -> None:
     _html(f'<div class="sk-news">{"".join(blocks)}</div>')
 
 
-def _fair_value_basis_cells(row: dict[str, Any]) -> list[tuple[str, str]]:
-    """Name each fair value's accounting basis and reconcile it with GuruFocus.
-
-    Two providers can disagree by tens of percent without either being wrong:
-    GuruFocus multiplies an ex-non-recurring EPS, the fallbacks multiply GAAP
-    TTM EPS. Showing the basis, and the second estimate when both exist, keeps
-    the headline number from silently switching meaning between syncs.
-    """
+def _internal_valuation_cells(store: SQLiteStore, symbol: str) -> list[tuple[str, str]]:
+    """List each internal calculation beside its independent provider check."""
+    names = {
+        "gf_lynch": "GuruFocus-style Lynch",
+        "vi_lynch": "ValueInvesting-style Lynch",
+        "gf_dcf": "GuruFocus earnings DCF",
+        "vi_growth_exit_5y": "ValueInvesting Growth Exit 5Y DCF",
+    }
     cells: list[tuple[str, str]] = []
-    for label, value_field, source_field in (
-        ("DCF basis", "dcf_fair_value", "dcf_fair_value_source"),
-        ("Lynch basis", "lynch_fair_value", "lynch_fair_value_source"),
-    ):
-        if row.get(value_field) is None:
-            continue
-        source = row.get(source_field)
-        label_text = SOURCE_LABELS.get(source, "Model (GAAP)") if source else None
-        cells.append((label, label_text or "Model (GAAP)"))
-
-    for label, value_field, reference_field in (
-        ("DCF", "dcf_fair_value", "guru_dcf_fair_value"),
-        ("Lynch", "lynch_fair_value", "guru_lynch_fair_value"),
-    ):
-        shown = row.get(value_field)
-        reference = row.get(reference_field)
-        if isinstance(shown, bool) or not isinstance(shown, (int, float)):
-            continue
-        if isinstance(reference, bool) or not isinstance(reference, (int, float)):
-            continue
-        if reference <= 0:
-            continue
-        if row.get(f"{value_field}_source") == "gurufocus":
-            continue
-        cells.append((f"GuruFocus {label} (ex-NRI)", format_cell(reference)))
+    for estimate in store.get_internal_estimates(symbol):
+        label = names.get(estimate["model"], estimate["model"])
+        value = estimate.get("value")
+        if value is None:
+            rendered = "Unavailable: required independent inputs missing"
+        else:
+            rendered = (
+                f"{format_cell(value)} {estimate.get('currency') or ''} · "
+                f"v{estimate['model_version']} · inputs {estimate.get('input_date') or 'undated'}"
+            ).strip()
+        cells.append((f"Internal {label}", rendered))
+    for check in store.get_provider_checks(symbol):
+        label = names.get(check["model"], check["model"])
+        provider = str(check["provider"]).replace("_", " ").title()
+        observed = check.get("observed_at")
+        date_text = (
+            time.strftime("%Y-%m-%d", time.gmtime(observed)) if observed else "undated"
+        )
+        variance = format_pct(check.get("variance_pct"), signed=True)
         cells.append(
-            (f"{label} basis spread", format_pct((shown / reference - 1) * 100))
+            (
+                f"{provider} check · {label}",
+                (
+                    f"{format_cell(check.get('published_value'))} · {check['status']} · "
+                    f"variance {variance} · {date_text}"
+                ),
+            )
         )
     return cells
 
@@ -409,14 +410,18 @@ def _render_overview(
                 row.get("pt_upside_pct"),
             ),
             (
-                "DCF upside",
-                format_pct(row.get("dcf_upside_pct")),
-                row.get("dcf_upside_pct"),
+                "DCF upside range",
+                _format_pct_range(
+                    row.get("dcf_upside_low_pct"), row.get("dcf_upside_high_pct")
+                ),
+                row.get("dcf_upside_low_pct"),
             ),
             (
-                "Lynch upside",
-                format_pct(row.get("lynch_upside_pct")),
-                row.get("lynch_upside_pct"),
+                "Lynch upside range",
+                _format_pct_range(
+                    row.get("lynch_upside_low_pct"), row.get("lynch_upside_high_pct")
+                ),
+                row.get("lynch_upside_low_pct"),
             ),
             ("Short float", format_pct(row.get("short_pct"), signed=False), None),
             ("Forward P/E", format_cell(overview.get("forward_pe")), None),
@@ -425,7 +430,11 @@ def _render_overview(
 
     _render_cells(
         [
-            *_fair_value_basis_cells(row),
+            *_internal_valuation_cells(store, symbol),
+            (
+                "Range interpretation",
+                "Spread across fresh internal models; not a confidence interval.",
+            ),
             ("Revenue (TTM)", format_cell(overview.get("revenue"))),
             ("Revenue growth", format_cell(overview.get("revenue_growth"))),
             ("Net income (TTM)", format_cell(overview.get("net_income"))),
@@ -455,6 +464,14 @@ def _render_overview(
         _render_news(news)
     else:
         st.caption("No headlines available right now.")
+
+
+def _format_pct_range(low: Any, high: Any) -> str:
+    if low is None or high is None:
+        return "Unavailable"
+    if low == high:
+        return format_pct(low)
+    return f"{format_pct(low)} – {format_pct(high)}"
 
 
 # ── Financials ───────────────────────────────────────────────────────

@@ -78,6 +78,9 @@ def test_screener_buy_tier_grades_the_five_signals() -> None:
         )
         == 0
     )
+    assert (
+        app._screener_buy_tier(_buy_row(dcf_upside_pct=80, dcf_upside_low_pct=-1)) == 2
+    )
 
 
 def test_screener_buy_tier_excludes_cyclical_peaks_and_negative_upside() -> None:
@@ -136,6 +139,56 @@ def test_upside_cells_carry_their_direction() -> None:
     assert app._fmt_upside(-12.0) == "🔴 -12.0%"
     assert app._fmt_upside(None) == "—"
     assert app._fmt_upside(float("nan")) == "—"
+
+
+def test_valuation_ranges_always_show_both_endpoints_and_mark_empty_unavailable() -> (
+    None
+):
+    single = app._valuation_range_text(
+        {
+            "dcf_model_count": 1,
+            "dcf_fair_value_low": 42.0,
+            "dcf_fair_value_high": 42.0,
+        },
+        "dcf",
+    )
+    missing = app._valuation_range_text(
+        {
+            "lynch_model_count": 0,
+            "lynch_fair_value_low": None,
+            "lynch_fair_value_high": None,
+        },
+        "lynch",
+    )
+
+    assert single == "42.00 – 42.00"
+    assert (
+        app._valuation_upside_range_text(
+            {
+                "dcf_model_count": 1,
+                "dcf_upside_low_pct": 10.0,
+                "dcf_upside_high_pct": 10.0,
+            },
+            "dcf",
+        )
+        == "10.00% – 10.00%"
+    )
+    assert missing == "Unavailable"
+
+
+def test_model_counts_are_not_shown_in_any_screener_preset() -> None:
+    from stonks.config import VIEW_PRESETS
+
+    for name, columns in VIEW_PRESETS.items():
+        assert "dcf_model_count" not in columns, name
+        assert "lynch_model_count" not in columns, name
+
+
+def test_screener_source_columns_are_configured_as_open_links() -> None:
+    config = app._column_help_config(["StockAnalysis", "GuruFocus"])
+
+    assert config["StockAnalysis"]["type_config"]["display_text"] == "Open"
+    assert config["GuruFocus"]["type_config"]["display_text"] == "Open"
 
 
 def test_13f_flag_distinguishes_unflagged_from_unknown() -> None:

@@ -9,8 +9,13 @@ WORKDIR /app
 # Copy dependency files
 COPY pyproject.toml uv.lock ./
 
-# Install dependencies only (cache this layer)
-RUN uv sync --frozen --no-dev --no-install-project
+# Install dependencies only (cache this layer). Git is needed for pinned Git
+# dependencies and removed from the runtime image after dependency sync.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends git \
+    && uv sync --frozen --no-dev --no-install-project \
+    && apt-get purge -y --auto-remove git \
+    && rm -rf /var/lib/apt/lists/*
 
 # Copy source code and the Streamlit theme
 COPY src ./src

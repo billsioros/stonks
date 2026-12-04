@@ -25,7 +25,9 @@ def screen(monkeypatch: pytest.MonkeyPatch) -> None:
     )
 
 
-def test_enrichment_updates_default_screen_rows(tmp_path: Any, screen: None) -> None:
+def test_enrichment_records_provider_checks_without_changing_internal_values(
+    tmp_path: Any, screen: None
+) -> None:
     store = SQLiteStore(db_path=tmp_path / "guru-worker.db")
     store.save_stock("AAA", {"price": 100.0})
     store.save_stock("BBB", {"price": 200.0, "dcf_fair_value": 1.0})
@@ -35,15 +37,14 @@ def test_enrichment_updates_default_screen_rows(tmp_path: Any, screen: None) -> 
         store, fetch=lambda symbols: fetched, max_symbols=10
     )
 
-    assert updated == 1
+    assert updated == 2
     rows, _, _ = store.get_stocks()
     by_symbol = {row["symbol"]: row for row in rows}
-    assert by_symbol["AAA"]["dcf_fair_value"] == 238.78
-    assert by_symbol["AAA"]["guru_dcf_fair_value"] == 238.78
-    assert by_symbol["AAA"]["lynch_fair_value"] == 158.98
-    assert by_symbol["AAA"]["guru_lynch_fair_value"] == 158.98
-    assert by_symbol["AAA"]["eps_growth_10y_pct"] == 55.6
-    assert by_symbol["AAA"]["dcf_upside_pct"] == pytest.approx(138.78)
+    assert by_symbol["AAA"]["dcf_fair_value"] is None
+    assert by_symbol["AAA"]["guru_dcf_fair_value"] is None
+    checks = store.get_provider_checks("AAA")
+    assert {check["model"] for check in checks} == {"gf_dcf", "gf_lynch"}
+    assert {check["published_value"] for check in checks} == {238.78, 158.98}
     assert by_symbol["BBB"]["guru_dcf_fair_value"] is None
     assert by_symbol["BBB"]["dcf_fair_value"] == 1.0
 
@@ -58,3 +59,53 @@ def test_enrichment_survives_a_failed_fetch(tmp_path: Any, screen: None) -> None
     assert worker.enrich_gurufocus_values(store, fetch=boom, max_symbols=10) == 0
     rows, _, _ = store.get_stocks()
     assert rows[0]["dcf_fair_value"] == 42.0
+
+
+def test_provider_refresh_failure_preserves_dated_check(
+    tmp_path: Any, screen: None
+) -> None:
+    store = SQLiteStore(db_path=tmp_path / "dated.db")
+    store.save_stock("AAA", {"price": 100.0})
+    store.save_valuation_provider_check(
+        "AAA",
+        "gurufocus",
+        "gf_dcf",
+        110.0,
+        observed_at=500,
+        internal_value=100.0,
+        status="aligned",
+    )
+
+    def boom(symbols: list[str]) -> dict[str, GuruFocusValues]:
+        raise RuntimeError("provider unavailable")
+
+    assert worker.enrich_gurufocus_values(store, fetch=boom, max_symbols=10) == 0
+    checks = store.get_provider_checks("AAA", now=501)
+    assert checks[0]["observed_at"] == 500
+    assert checks[0]["published_value"] == 110.0
+
+
+def test_usd_published_value_is_not_compared_with_non_usd_internal_estimate(
+    tmp_path: Any, screen: None
+) -> None:
+    store = SQLiteStore(db_path=tmp_path / "currency.db")
+    store.save_stock("AAA", {"price": 100.0, "currency": "EUR"})
+    store.save_internal_estimate(
+        "AAA",
+        "gf_dcf",
+        100.0,
+        model_version="1",
+        currency="EUR",
+        input_snapshot={"eps": 1.0},
+        input_date="2026-12-04",
+    )
+
+    worker.enrich_gurufocus_values(
+        store,
+        fetch=lambda symbols: {"AAA": GuruFocusValues(dcf_fair_value=120.0)},
+        max_symbols=10,
+    )
+
+    check = store.get_provider_checks("AAA")[0]
+    assert check["status"] == "not comparable"
+    assert check["variance_pct"] is None

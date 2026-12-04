@@ -75,35 +75,23 @@ def test_job_persists_every_fetched_row(monkeypatch):
     store.save_metadata.assert_any_call("universe_size", 2)
 
 
-def test_job_keeps_last_known_gurufocus_values_when_refresh_is_throttled(
+def test_job_does_not_restore_provider_values_into_internal_valuation_fields(
     monkeypatch,
 ):
     store = _stub_store(monkeypatch)
     _stub_discount_rate(monkeypatch)
     _stub_largest_buys(monkeypatch)
-    previous = {
-        "symbol": "AAA",
-        "price": 100.0,
-        "dcf_fair_value": 150.0,
-        "guru_dcf_fair_value": 150.0,
-        "lynch_fair_value": 120.0,
-        "guru_lynch_fair_value": 120.0,
-        "eps_growth_10y_pct": 15.0,
-    }
-    store.get_stocks.side_effect = [([previous], 1, 1), ([], 0, 0)]
+    store.get_stocks.return_value = ([], 0, 0)
     monkeypatch.setattr(worker, "enrich_gurufocus_values", lambda s: 0)
-    rows = [{"symbol": "AAA", "price": 120.0}]
+    rows = [{"symbol": "AAA", "price": 120.0, "dcf_fair_value": 70.0}]
     monkeypatch.setattr("stonks.worker.fetch_rows", lambda discount_rate=None: rows)
 
     job()
 
-    assert rows[0]["guru_dcf_fair_value"] == 150.0
-    assert rows[0]["dcf_fair_value"] == 150.0
-    assert rows[0]["dcf_upside_pct"] == pytest.approx(25.0)
-    assert rows[0]["guru_lynch_fair_value"] == 120.0
-    assert rows[0]["lynch_fair_value"] == 120.0
-    assert rows[0]["lynch_upside_pct"] == pytest.approx(0.0)
-    assert rows[0]["eps_growth_10y_pct"] == 15.0
+    stored_rows = store.replace_stocks.call_args.args[0]
+    assert stored_rows[0]["dcf_fair_value"] == 70.0
+    assert "guru_dcf_fair_value" not in stored_rows[0]
+    assert "guru_lynch_fair_value" not in stored_rows[0]
 
 
 def test_job_succeeds_using_stored_gurufocus_values_when_refresh_is_unavailable(

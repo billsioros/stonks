@@ -17,6 +17,9 @@ growth.
 from __future__ import annotations
 
 import math
+import time
+from collections.abc import Iterable, Mapping
+from typing import Any
 
 from stonks.config import CYCLICAL_INDUSTRIES
 
@@ -38,13 +41,15 @@ DCF_DISCOUNT_RATE = 0.10
 # value is not calculated at all.
 LYNCH_MIN_GROWTH_PCT = 5.0
 LYNCH_MAX_GROWTH_PCT = 25.0
+VALUATION_FRESHNESS_SECONDS = 7 * 24 * 60 * 60
 
 
 def _number(value: object) -> float | None:
     """Return ``value`` as a float, or ``None`` when it is not a real number."""
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
-    return float(value)
+    number = float(value)
+    return number if math.isfinite(number) else None
 
 
 def dcf_discount_rate(treasury_yield_pct: object) -> float:
@@ -83,21 +88,28 @@ def dcf_fair_value(
     """
     earnings = _number(eps)
     growth = _number(growth_rate_pct)
-    if earnings is None or growth is None or earnings <= 0:
+    rate = _number(discount_rate)
+    if (
+        earnings is None
+        or growth is None
+        or rate is None
+        or earnings <= 0
+        or rate <= -1
+    ):
         return None
 
     growth_stage = min(max(growth / 100, DCF_MIN_GROWTH), DCF_MAX_GROWTH)
     value = 0.0
     for year in range(1, DCF_GROWTH_YEARS + 1):
         cash = earnings * (1 + growth_stage) ** year
-        value += cash / (1 + discount_rate) ** year
+        value += cash / (1 + rate) ** year
 
     terminal_start = earnings * (1 + growth_stage) ** DCF_GROWTH_YEARS
     for year in range(1, DCF_TERMINAL_YEARS + 1):
         cash = terminal_start * (1 + DCF_TERMINAL_GROWTH) ** year
-        value += cash / (1 + discount_rate) ** (DCF_GROWTH_YEARS + year)
+        value += cash / (1 + rate) ** (DCF_GROWTH_YEARS + year)
 
-    return value
+    return value if math.isfinite(value) and value > 0 else None
 
 
 def lynch_fair_value(eps: object, growth_rate_pct: object) -> float | None:
@@ -118,6 +130,19 @@ def lynch_fair_value(eps: object, growth_rate_pct: object) -> float | None:
     if growth < LYNCH_MIN_GROWTH_PCT:
         return None
     return earnings * min(growth, LYNCH_MAX_GROWTH_PCT)
+
+
+def gurufocus_lynch_fair_value(
+    eps_without_nri: object,
+    ebitda_growth_5y_pct: object,
+    *,
+    net_income_growth_5y_pct: object = None,
+    industry: object = None,
+) -> float | None:
+    """GuruFocus Lynch variant, using net-income growth for bank industries."""
+    sector = str(industry or "").lower()
+    growth = net_income_growth_5y_pct if "bank" in sector else ebitda_growth_5y_pct
+    return lynch_fair_value(eps_without_nri, growth)
 
 
 def evaluate_cyclical_peak_risk(
@@ -205,3 +230,32 @@ def upside_pct(fair_value: object, price: object) -> float | None:
     if value is None or current is None or current <= 0:
         return None
     return (value / current - 1) * 100
+
+
+def internal_valuation_range(
+    estimates: Iterable[Mapping[str, Any]],
+    price: object,
+    *,
+    now: float | None = None,
+    max_age_seconds: float = VALUATION_FRESHNESS_SECONDS,
+) -> dict[str, float | int | None]:
+    """Summarize fresh internal model outputs; provider checks are never inputs."""
+    current_time = time.time() if now is None else now
+    values: list[float] = []
+    for estimate in estimates:
+        value = _number(estimate.get("value"))
+        calculated_at = _number(estimate.get("calculated_at"))
+        if value is None or value <= 0 or calculated_at is None:
+            continue
+        if current_time - calculated_at > max_age_seconds:
+            continue
+        values.append(value)
+    low = min(values) if values else None
+    high = max(values) if values else None
+    return {
+        "low": low,
+        "high": high,
+        "upside_low": upside_pct(low, price),
+        "upside_high": upside_pct(high, price),
+        "model_count": len(values),
+    }

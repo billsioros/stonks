@@ -165,6 +165,25 @@ def test_build_rows_applies_the_supplied_discount_rate():
     assert low > high
 
 
+def test_build_rows_uses_five_year_eps_growth_when_ten_year_growth_is_unavailable():
+    metrics = {"AAPL": {**METRICS_PAYLOAD["data"]["data"]["AAPL"]}}
+    metrics["AAPL"]["epsGrowth10Y"] = None
+
+    row = stockanalysis.build_rows(
+        [{"symbol": "AAPL", "description": "Apple Inc.", "industry": "Hardware"}],
+        metrics,
+    )[0]
+
+    assert row["dcf_fair_value"] == pytest.approx(
+        stockanalysis.build_rows(
+            [{"symbol": "AAPL", "description": "Apple Inc.", "industry": "Hardware"}],
+            {"AAPL": {**metrics["AAPL"], "epsGrowth10Y": 9.86584}},
+        )[0]["dcf_fair_value"]
+    )
+    assert row["dcf_growth_rate_pct"] == 9.86584
+    assert row["dcf_growth_period_years"] == 5
+
+
 def test_fetch_rows_calls_both_endpoints_and_merges(monkeypatch):
     calls = []
 

@@ -42,6 +42,18 @@ NEW_COLUMNS = (
     "cyclical_peak_risk",
     "valuation_triangulation",
     "valuation_upside_capped_pct",
+    "ebitda_growth_5y_pct",
+    "dcf_fair_value_low",
+    "dcf_fair_value_high",
+    "dcf_upside_low_pct",
+    "dcf_upside_high_pct",
+    "dcf_model_count",
+    "lynch_fair_value_low",
+    "lynch_fair_value_high",
+    "lynch_upside_low_pct",
+    "lynch_upside_high_pct",
+    "lynch_model_count",
+    "valuation_range_updated_at",
 )
 
 _NEW_COLUMN_TYPES = {
@@ -49,6 +61,18 @@ _NEW_COLUMN_TYPES = {
     "cyclical_peak_risk": "INTEGER",
     "valuation_triangulation": "TEXT",
     "valuation_upside_capped_pct": "REAL",
+    "ebitda_growth_5y_pct": "REAL",
+    "dcf_fair_value_low": "REAL",
+    "dcf_fair_value_high": "REAL",
+    "dcf_upside_low_pct": "REAL",
+    "dcf_upside_high_pct": "REAL",
+    "dcf_model_count": "INTEGER",
+    "lynch_fair_value_low": "REAL",
+    "lynch_fair_value_high": "REAL",
+    "lynch_upside_low_pct": "REAL",
+    "lynch_upside_high_pct": "REAL",
+    "lynch_model_count": "INTEGER",
+    "valuation_range_updated_at": "REAL",
 }
 
 
@@ -86,6 +110,7 @@ STOCK_FIELDS = [
     "revenue_growth_5y_pct",
     "eps_growth_5y_pct",
     "eps_growth_10y_pct",
+    "ebitda_growth_5y_pct",
     "beta",
     "price",
     "week_52_high",
@@ -118,6 +143,16 @@ STOCK_FIELDS = [
     "cyclical_peak_risk",
     "valuation_triangulation",
     "valuation_upside_capped_pct",
+    "dcf_fair_value_low",
+    "dcf_fair_value_high",
+    "dcf_upside_low_pct",
+    "dcf_upside_high_pct",
+    "dcf_model_count",
+    "lynch_fair_value_low",
+    "lynch_fair_value_high",
+    "lynch_upside_low_pct",
+    "lynch_upside_high_pct",
+    "lynch_model_count",
     *VALUATION_COLUMNS,
     *DCF_INPUT_COLUMNS,
     *GURU_REFERENCE_COLUMNS,
@@ -330,6 +365,7 @@ class SQLiteStore:
                     asset_turnover REAL,
                     eps_ttm REAL,
                     eps_growth_10y_pct REAL,
+                    ebitda_growth_5y_pct REAL,
                     dcf_discount_rate_pct REAL,
                     net_income REAL,
                     free_cash_flow REAL,
@@ -360,6 +396,39 @@ class SQLiteStore:
                     valuation_triangulation TEXT,
                     valuation_upside_capped_pct REAL,
                     updated_at REAL
+                )
+            """)
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS internal_valuation_estimates (
+                    symbol TEXT NOT NULL,
+                    model TEXT NOT NULL,
+                    value REAL,
+                    model_version TEXT NOT NULL,
+                    currency TEXT,
+                    input_snapshot TEXT NOT NULL,
+                    input_date TEXT,
+                    calculated_at REAL NOT NULL,
+                    PRIMARY KEY (symbol, model)
+                )
+            """)
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS valuation_provider_checks (
+                    symbol TEXT NOT NULL,
+                    provider TEXT NOT NULL,
+                    model TEXT NOT NULL,
+                    published_value REAL,
+                    observed_at REAL,
+                    variance_pct REAL,
+                    status TEXT NOT NULL,
+                    PRIMARY KEY (symbol, provider, model)
+                )
+            """)
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS provider_call_budget (
+                    provider TEXT NOT NULL,
+                    call_date TEXT NOT NULL,
+                    call_count INTEGER NOT NULL DEFAULT 0,
+                    PRIMARY KEY (provider, call_date)
                 )
             """)
             # Existing databases predate the valuation columns.
@@ -405,7 +474,218 @@ class SQLiteStore:
             SET shares_insiders_percent = shares_insiders_pct * 100.0
             WHERE shares_insiders_percent IS NULL AND shares_insiders_pct IS NOT NULL
         """)
+        # Legacy values were provider-sourced or unlabeled. They cannot be
+        # promoted into either the internal estimate set or verified checks.
+        conn.execute(
+            "UPDATE stocks SET guru_dcf_fair_value=NULL, guru_lynch_fair_value=NULL"
+        )
+        conn.execute("""
+            UPDATE stocks SET dcf_fair_value=NULL, dcf_upside_pct=NULL,
+                dcf_fair_value_source=NULL
+            WHERE dcf_fair_value_source IN ('gurufocus', 'valueinvesting')
+        """)
+        conn.execute("""
+            UPDATE stocks SET lynch_fair_value=NULL, lynch_upside_pct=NULL,
+                lynch_fair_value_source=NULL
+            WHERE lynch_fair_value_source IN ('gurufocus', 'valueinvesting')
+        """)
         conn.commit()
+
+    def save_internal_estimate(
+        self,
+        symbol: str,
+        model: str,
+        value: float | None,
+        *,
+        model_version: str,
+        currency: str | None,
+        input_snapshot: dict[str, Any],
+        input_date: str | None,
+        calculated_at: float | None = None,
+    ) -> None:
+        """Upsert one internal model result with its independent input record."""
+        with self._connect() as conn:
+            conn.execute(
+                """INSERT INTO internal_valuation_estimates
+                   (symbol, model, value, model_version, currency, input_snapshot,
+                    input_date, calculated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                   ON CONFLICT(symbol, model) DO UPDATE SET value=excluded.value,
+                    model_version=excluded.model_version, currency=excluded.currency,
+                    input_snapshot=excluded.input_snapshot, input_date=excluded.input_date,
+                    calculated_at=excluded.calculated_at""",
+                (
+                    symbol,
+                    model,
+                    value,
+                    model_version,
+                    currency,
+                    json.dumps(input_snapshot, sort_keys=True),
+                    input_date,
+                    time.time() if calculated_at is None else calculated_at,
+                ),
+            )
+            self._refresh_valuation_ranges(conn, symbol)
+
+    @staticmethod
+    def _refresh_valuation_ranges(conn: sqlite3.Connection, symbol: str) -> None:
+        from stonks.valuation import (
+            evaluate_valuation_triangulation,
+            internal_valuation_range,
+        )
+
+        stock = conn.execute(
+            "SELECT price FROM stocks WHERE symbol=?", (symbol,)
+        ).fetchone()
+        if stock is None:
+            return
+        estimates = conn.execute(
+            "SELECT model, value, calculated_at FROM internal_valuation_estimates WHERE symbol=?",
+            (symbol,),
+        ).fetchall()
+        normalized = [
+            {"model": model, "value": value, "calculated_at": calculated_at}
+            for model, value, calculated_at in estimates
+        ]
+        updates: dict[str, Any] = {}
+        for prefix, models in (
+            ("dcf", {"gf_dcf", "vi_growth_exit_5y"}),
+            ("lynch", {"gf_lynch", "vi_lynch"}),
+        ):
+            result = internal_valuation_range(
+                (item for item in normalized if item["model"] in models),
+                stock[0],
+            )
+            updates.update(
+                {
+                    f"{prefix}_fair_value_low": result["low"],
+                    f"{prefix}_fair_value_high": result["high"],
+                    f"{prefix}_upside_low_pct": result["upside_low"],
+                    f"{prefix}_upside_high_pct": result["upside_high"],
+                    f"{prefix}_model_count": result["model_count"],
+                }
+            )
+        signals = conn.execute(
+            "SELECT pt_upside_pct, peg_ratio, cyclical_peak_risk FROM stocks WHERE symbol=?",
+            (symbol,),
+        ).fetchone()
+        verdict, capped = evaluate_valuation_triangulation(
+            updates["dcf_upside_low_pct"],
+            updates["lynch_upside_low_pct"],
+            signals[0],
+            signals[1],
+            signals[2] or 0,
+        )
+        updates["valuation_triangulation"] = verdict
+        updates["valuation_upside_capped_pct"] = capped
+        updates["valuation_range_updated_at"] = time.time()
+        assignments = ", ".join(f"{column}=?" for column in updates)
+        conn.execute(
+            f"UPDATE stocks SET {assignments} WHERE symbol=?",  # nosec B608
+            (*updates.values(), symbol),
+        )
+
+    def claim_provider_call(self, provider: str, *, limit: int, call_date: str) -> bool:
+        """Atomically reserve one provider request within a daily call budget."""
+        with self._connect() as conn:
+            conn.execute(
+                "INSERT OR IGNORE INTO provider_call_budget(provider, call_date) VALUES (?, ?)",
+                (provider, call_date),
+            )
+            cursor = conn.execute(
+                """UPDATE provider_call_budget SET call_count=call_count+1
+                   WHERE provider=? AND call_date=? AND call_count < ?""",
+                (provider, call_date, limit),
+            )
+            return cursor.rowcount == 1
+
+    def get_internal_estimates(self, symbol: str) -> list[dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                """SELECT model, value, model_version, currency, input_snapshot,
+                          input_date, calculated_at
+                   FROM internal_valuation_estimates WHERE symbol=? ORDER BY model""",
+                (symbol,),
+            ).fetchall()
+        return [
+            {
+                "model": row[0],
+                "value": row[1],
+                "model_version": row[2],
+                "currency": row[3],
+                "input_snapshot": json.loads(row[4]),
+                "input_date": row[5],
+                "calculated_at": row[6],
+            }
+            for row in rows
+        ]
+
+    def save_valuation_provider_check(
+        self,
+        symbol: str,
+        provider: str,
+        model: str,
+        published_value: float | None,
+        *,
+        observed_at: float | None,
+        internal_value: float | None,
+        status: str,
+    ) -> None:
+        """Save published provider evidence independently from model outputs."""
+        variance = (
+            (published_value / internal_value - 1) * 100
+            if published_value is not None and internal_value not in (None, 0)
+            else None
+        )
+        with self._connect() as conn:
+            conn.execute(
+                """INSERT INTO valuation_provider_checks
+                   (symbol, provider, model, published_value, observed_at, variance_pct, status)
+                   VALUES (?, ?, ?, ?, ?, ?, ?)
+                   ON CONFLICT(symbol, provider, model) DO UPDATE SET
+                    published_value=excluded.published_value, observed_at=excluded.observed_at,
+                    variance_pct=excluded.variance_pct, status=excluded.status""",
+                (
+                    symbol,
+                    provider,
+                    model,
+                    published_value,
+                    observed_at,
+                    variance,
+                    status,
+                ),
+            )
+
+    def get_provider_checks(
+        self, symbol: str, *, now: float | None = None
+    ) -> list[dict[str, Any]]:
+        checked_at = time.time() if now is None else now
+        with self._connect() as conn:
+            conn.execute(
+                """UPDATE valuation_provider_checks SET status='stale'
+                   WHERE symbol=? AND observed_at IS NOT NULL AND observed_at < ?""",
+                (symbol, checked_at - 7 * 24 * 60 * 60),
+            )
+            rows = conn.execute(
+                """SELECT provider, model, published_value, observed_at, variance_pct, status
+                   FROM valuation_provider_checks WHERE symbol=? ORDER BY provider, model""",
+                (symbol,),
+            ).fetchall()
+        return [
+            dict(
+                zip(
+                    (
+                        "provider",
+                        "model",
+                        "published_value",
+                        "observed_at",
+                        "variance_pct",
+                        "status",
+                    ),
+                    row,
+                )
+            )
+            for row in rows
+        ]
 
     # ── Saved Screens ────────────────────────────────────────────────
 
@@ -987,25 +1267,37 @@ class SQLiteStore:
         """
         limit = max(1, min(int(limit), 100))
         with self._connect() as conn:
+            stale_cutoff = time.time() - 7 * 24 * 60 * 60
+            stale_symbols = conn.execute(
+                """SELECT symbol FROM stocks
+                   WHERE valuation_range_updated_at IS NOT NULL
+                     AND valuation_range_updated_at < ?
+                     AND (dcf_model_count > 0 OR lynch_model_count > 0)""",
+                (stale_cutoff,),
+            ).fetchall()
+            for (symbol,) in stale_symbols:
+                self._refresh_valuation_ranges(conn, symbol)
             cur = conn.execute(
                 """
                 SELECT symbol, description, price, week_52_low,
-                       dcf_fair_value, lynch_fair_value,
-                       dcf_upside_pct, lynch_upside_pct
+                       dcf_fair_value_low AS dcf_fair_value,
+                       lynch_fair_value_low AS lynch_fair_value,
+                       dcf_upside_low_pct AS dcf_upside_pct,
+                       lynch_upside_low_pct AS lynch_upside_pct
                 FROM stocks
                 WHERE price > 0 AND week_52_low > 0
                   AND price <= week_52_low * 1.05
                 ORDER BY
                     CASE
-                        WHEN dcf_fair_value IS NOT NULL
-                         AND lynch_fair_value IS NOT NULL
-                         AND price <= dcf_fair_value
-                         AND price <= lynch_fair_value
+                        WHEN dcf_fair_value_low IS NOT NULL
+                         AND lynch_fair_value_low IS NOT NULL
+                         AND price <= dcf_fair_value_low
+                         AND price <= lynch_fair_value_low
                         THEN 0 ELSE 1
                     END,
                     (price / week_52_low) ASC,
-                    COALESCE(dcf_upside_pct, -999999) DESC,
-                    COALESCE(lynch_upside_pct, -999999) DESC
+                    COALESCE(dcf_upside_low_pct, -999999) DESC,
+                    COALESCE(lynch_upside_low_pct, -999999) DESC
                 LIMIT ?
                 """,
                 (limit,),
@@ -1071,6 +1363,7 @@ class SQLiteStore:
             "fcf_margin_pct",
             "revenue_growth_5y_pct",
             "eps_growth_5y_pct",
+            "ebitda_growth_5y_pct",
             *DCF_INPUT_COLUMNS,
             "beta",
             "price",
@@ -1097,6 +1390,16 @@ class SQLiteStore:
             "shares_insiders_percent",
             "cyclical_peak_risk",
             "valuation_upside_capped_pct",
+            "dcf_fair_value_low",
+            "dcf_fair_value_high",
+            "dcf_upside_low_pct",
+            "dcf_upside_high_pct",
+            "dcf_model_count",
+            "lynch_fair_value_low",
+            "lynch_fair_value_high",
+            "lynch_upside_low_pct",
+            "lynch_upside_high_pct",
+            "lynch_model_count",
             "short_pct",
             "pt_upside_pct",
             *VALUATION_COLUMNS,
@@ -1220,6 +1523,11 @@ class SQLiteStore:
             "cyclical_peak_risk",
             "valuation_triangulation",
             "valuation_upside_capped_pct",
+            *[
+                column
+                for column in NEW_COLUMNS
+                if column.startswith(("dcf_", "lynch_"))
+            ],
             *VALUATION_COLUMNS,
             *GURU_REFERENCE_COLUMNS,
             *FAIR_VALUE_SOURCE_COLUMNS,
@@ -1232,6 +1540,16 @@ class SQLiteStore:
 
         # COUNT(*) and the page must see the same snapshot: one connection.
         with self._connect() as conn:
+            stale_cutoff = time.time() - 7 * 24 * 60 * 60
+            stale_symbols = conn.execute(
+                """SELECT symbol FROM stocks
+                   WHERE valuation_range_updated_at IS NOT NULL
+                     AND valuation_range_updated_at < ?
+                     AND (dcf_model_count > 0 OR lynch_model_count > 0)""",
+                (stale_cutoff,),
+            ).fetchall()
+            for (symbol,) in stale_symbols:
+                self._refresh_valuation_ranges(conn, symbol)
             total_matching = conn.execute(count_sql, params).fetchone()[0]
 
             total_pages = max(1, (total_matching + page_size - 1) // page_size)

@@ -35,6 +35,42 @@ LYNCH_HTML = """
 def _disable_request_pacing(monkeypatch) -> None:
     """Keep the suite fast; pacing itself is covered by its own test."""
     monkeypatch.setattr(gurufocus, "REQUEST_PACING_SECONDS", 0.0)
+    monkeypatch.setattr(gurufocus, "_load_pages_cloudscraper", lambda symbols: {})
+
+
+def test_cloudscraper_reuses_one_direct_session_for_the_symbol_batch(
+    monkeypatch,
+) -> None:
+    monkeypatch.undo()
+    monkeypatch.setattr(gurufocus, "REQUEST_PACING_SECONDS", 0.0)
+    sessions = []
+
+    class Response:
+        def __init__(self, text: str) -> None:
+            self.text = text
+
+        def raise_for_status(self) -> None:
+            return None
+
+    class Session:
+        def get(self, url: str, *, timeout: float) -> Response:
+            return Response(DCF_HTML if "intrinsic-value" in url else LYNCH_HTML)
+
+    class Scraper:
+        @staticmethod
+        def create_scraper() -> Session:
+            session = Session()
+            sessions.append(session)
+            return session
+
+    monkeypatch.setattr(gurufocus, "cloudscraper", Scraper)
+    monkeypatch.setattr(gurufocus, "_cloudscraper_session", None)
+
+    pages = gurufocus._load_pages_cloudscraper(["AAA", "BBB"])
+
+    assert len(sessions) == 1
+    assert set(pages) == {"AAA", "BBB"}
+    assert pages["AAA"] == (DCF_HTML, LYNCH_HTML)
 
 
 def test_parse_values_reads_both_fair_values_and_ten_year_growth() -> None:
@@ -131,30 +167,6 @@ def test_parse_fallback_values_reads_public_estimate_pages(
     html = f'<html><head><meta name="description" content="{meta}" /></head></html>'
 
     assert gurufocus.parse_fallback_values(html) == expected
-
-
-def test_values_to_row_copies_reference_values_and_recomputes_upsides() -> None:
-    row = {"symbol": "NVDA", "price": 150.0, "eps_growth_10y_pct": None}
-    values = GuruFocusValues(238.78, 158.98, 55.6)
-
-    updated = gurufocus.values_to_row(row, values)
-
-    assert updated["dcf_fair_value"] == 238.78
-    assert updated["guru_dcf_fair_value"] == 238.78
-    assert updated["dcf_upside_pct"] == pytest.approx(59.18666666666667)
-    assert updated["lynch_fair_value"] == 158.98
-    assert updated["guru_lynch_fair_value"] == 158.98
-    assert updated["lynch_upside_pct"] == pytest.approx(5.986666666666675)
-    assert updated["eps_growth_10y_pct"] == 55.6
-    # The source row stays untouched so callers can still use the provider data.
-    assert row == {"symbol": "NVDA", "price": 150.0, "eps_growth_10y_pct": None}
-
-
-def test_values_to_row_ignores_missing_references() -> None:
-    row = {"symbol": "NVDA", "price": 150.0, "dcf_fair_value": 99.0}
-    updated = gurufocus.values_to_row(row, GuruFocusValues(None, None, None))
-
-    assert updated == row
 
 
 VI_DCF_HTML = (
@@ -483,28 +495,3 @@ def test_fallback_values_are_tagged_with_their_accounting_basis() -> None:
 
     assert values["NVDA"].dcf_source == gurufocus.SOURCE_VALUEINVESTING
     assert values["NVDA"].lynch_source == gurufocus.SOURCE_VALUEINVESTING
-
-
-def test_values_to_row_never_writes_a_fallback_into_the_guru_reference() -> None:
-    row = {
-        "symbol": "NVDA",
-        "price": 150.0,
-        "guru_lynch_fair_value": 158.98,
-    }
-    values = GuruFocusValues(
-        197.53,
-        234.71,
-        None,
-        dcf_source=gurufocus.SOURCE_VALUEINVESTING,
-        lynch_source=gurufocus.SOURCE_VALUEINVESTING,
-    )
-
-    updated = gurufocus.values_to_row(row, values)
-
-    # The displayed value is the fresh fallback estimate, labelled as such...
-    assert updated["lynch_fair_value"] == 234.71
-    assert updated["lynch_fair_value_source"] == "valueinvesting"
-    assert updated["dcf_fair_value_source"] == "valueinvesting"
-    # ...and the operating-basis reference is left untouched.
-    assert updated["guru_lynch_fair_value"] == 158.98
-    assert "guru_dcf_fair_value" not in updated

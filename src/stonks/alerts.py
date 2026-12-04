@@ -75,8 +75,16 @@ def buy_opportunity(row: dict[str, Any] | None) -> dict[str, Any] | None:
     if price > low * NEAR_LOW_RATIO:
         return None
 
-    dcf_fair = _number(row, "dcf_fair_value")
-    lynch_fair = _number(row, "lynch_fair_value")
+    dcf_fair = (
+        _number(row, "dcf_fair_value_low")
+        if "dcf_fair_value_low" in row
+        else _number(row, "dcf_fair_value")
+    )
+    lynch_fair = (
+        _number(row, "lynch_fair_value_low")
+        if "lynch_fair_value_low" in row
+        else _number(row, "lynch_fair_value")
+    )
     below_both = (
         dcf_fair is not None
         and lynch_fair is not None
@@ -286,8 +294,16 @@ def evaluate_alerts(
             )
         )
 
-    dcf = _number(current, "dcf_upside_pct")
-    prev_dcf = _number(previous, "dcf_upside_pct")
+    dcf = (
+        _number(current, "dcf_upside_low_pct")
+        if "dcf_upside_low_pct" in current
+        else _number(current, "dcf_upside_pct")
+    )
+    prev_dcf = (
+        _number(previous, "dcf_upside_low_pct")
+        if previous is not None and "dcf_upside_low_pct" in previous
+        else _number(previous, "dcf_upside_pct")
+    )
     if (
         dcf is not None
         and dcf >= VALUE_UPSIDE_PCT
