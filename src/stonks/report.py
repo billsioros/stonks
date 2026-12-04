@@ -272,7 +272,7 @@ class AdvisorReport:
 # The leaderboards shown below: prompt title, row key, column label.
 _LEADERBOARDS: tuple[tuple[str, str, str], ...] = (
     ("Largest analyst price-target upside", "pt_upside_pct", "PT upside"),
-    ("Largest DCF upside", "dcf_upside_pct", "DCF upside"),
+    ("Largest DCF upside (range low)", "dcf_upside_low_pct", "DCF upside low"),
     ("Highest dividend yield", "dividend_yield_pct", "Div yield"),
     ("Fastest 5-year revenue growth", "revenue_growth_5y_pct", "Rev growth 5Y"),
 )
@@ -323,9 +323,19 @@ def buy_tier(row: Mapping[str, Any]) -> int:
     if average_upside is None or average_upside <= 0:
         return 0
 
+    lynch_upside = (
+        row.get("lynch_upside_low_pct")
+        if "lynch_upside_low_pct" in row
+        else row.get("lynch_upside_pct")
+    )
+    dcf_upside = (
+        row.get("dcf_upside_low_pct")
+        if "dcf_upside_low_pct" in row
+        else row.get("dcf_upside_pct")
+    )
     signals = (
-        (_number(row.get("lynch_upside_pct")) or 0) > 0,
-        (_number(row.get("dcf_upside_pct")) or 0) > 0,
+        (_number(lynch_upside) or 0) > 0,
+        (_number(dcf_upside) or 0) > 0,
         _number(row.get("hedge_fund_buys")) == 1,
         str(row.get("rating") or "").strip().lower() in {"buy", "strong buy"},
         str(row.get("valuation_triangulation") or "").strip().lower()
@@ -572,7 +582,10 @@ def screener_report_prompt(
             ("Median price", _num(_median(rows, "price"))),
             ("Median P/E", _num(_median(rows, "pe_ratio"))),
             ("Median PT upside", _pct(_median(rows, "pt_upside_pct"))),
-            ("Median DCF upside", _pct(_median(rows, "dcf_upside_pct"))),
+            (
+                "Median DCF upside (range low)",
+                _pct(_median(rows, "dcf_upside_low_pct")),
+            ),
             ("Hedge fund buys", str(hedge_fund_buys)),
         ],
     )

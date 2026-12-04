@@ -51,10 +51,22 @@ def test_screener_renders_a_tinted_table_without_an_exception() -> None:
     _seed_row(store)
     try:
         at = AppTest.from_file("src/stonks/app.py", default_timeout=180)
-        at.session_state["active_filters"] = {}
+        at.session_state["active_filters"] = {"symbol": {"values": [TEST_SYMBOL]}}
         at.run()
         assert not at.exception
         assert at.dataframe
+        table = next(
+            item
+            for item in at.dataframe
+            if {"StockAnalysis", "GuruFocus"} <= set(item.value.columns)
+        )
+        assert table.value.loc[0, "StockAnalysis"] == (
+            f"https://stockanalysis.com/stocks/{TEST_SYMBOL.lower()}/"
+        )
+        assert table.value.loc[0, "GuruFocus"] == (
+            "https://www.gurufocus.com/term/"
+            f"intrinsic-value-dcf-earnings-based/{TEST_SYMBOL}"
+        )
         assert any("Row tint" in str(caption.value) for caption in at.caption)
     finally:
         _drop_row(store)

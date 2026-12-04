@@ -78,6 +78,9 @@ def test_screener_buy_tier_grades_the_five_signals() -> None:
         )
         == 0
     )
+    assert (
+        app._screener_buy_tier(_buy_row(dcf_upside_pct=80, dcf_upside_low_pct=-1)) == 2
+    )
 
 
 def test_screener_buy_tier_excludes_cyclical_peaks_and_negative_upside() -> None:
@@ -88,19 +91,6 @@ def test_screener_buy_tier_excludes_cyclical_peaks_and_negative_upside() -> None
 def test_screener_tints_are_distinct_quality_grades() -> None:
     assert set(app._SCREENER_TINTS) == {1, 2, 3}
     assert len(set(app._SCREENER_TINTS.values())) == 3
-
-
-def test_column_guide_explains_the_visible_columns() -> None:
-    guide = app._column_guide_markdown(["pe_ratio", "hedge_fund_buys"])
-    assert "**P/E**" in guide
-    assert "divided by trailing twelve-month earnings per share" in guide
-    assert "**13F Whale**" in guide
-    assert "45 days" in guide
-    assert "crowding is not a signal on its own" in guide
-
-
-def test_column_guide_skips_unknown_columns() -> None:
-    assert app._column_guide_markdown(["not_a_column"]) == ""
 
 
 def test_sync_time_text_tolerates_malformed_metadata() -> None:
@@ -117,10 +107,17 @@ def test_sync_time_text_tolerates_malformed_metadata() -> None:
 def test_screener_labels_are_self_explanatory() -> None:
     from stonks.config import COLUMN_DISPLAY_NAMES
 
-    assert COLUMN_DISPLAY_NAMES["valuation_triangulation"] == "Model Agreement"
+    assert COLUMN_DISPLAY_NAMES["valuation_triangulation"] == "Valuation Agreement"
     assert COLUMN_DISPLAY_NAMES["valuation_upside_capped_pct"] == "Avg Upside %"
     assert COLUMN_DISPLAY_NAMES["shares_insiders_percent"] == "Insider Ownership %"
-    assert COLUMN_DISPLAY_NAMES["current_ratio"] == "Current Ratio"
+    assert COLUMN_DISPLAY_NAMES["current_ratio"] == "Short-Term Liquidity"
+
+
+def test_column_titles_carry_no_emoji() -> None:
+    from stonks.config import COLUMN_DISPLAY_NAMES
+
+    for column, label in COLUMN_DISPLAY_NAMES.items():
+        assert not any(ord(char) > 0x2100 for char in label), column
     assert COLUMN_DISPLAY_NAMES["fcf_margin_pct"] == "FCF Margin %"
 
 
@@ -144,6 +141,56 @@ def test_upside_cells_carry_their_direction() -> None:
     assert app._fmt_upside(float("nan")) == "—"
 
 
+def test_valuation_ranges_always_show_both_endpoints_and_mark_empty_unavailable() -> (
+    None
+):
+    single = app._valuation_range_text(
+        {
+            "dcf_model_count": 1,
+            "dcf_fair_value_low": 42.0,
+            "dcf_fair_value_high": 42.0,
+        },
+        "dcf",
+    )
+    missing = app._valuation_range_text(
+        {
+            "lynch_model_count": 0,
+            "lynch_fair_value_low": None,
+            "lynch_fair_value_high": None,
+        },
+        "lynch",
+    )
+
+    assert single == "42.00 – 42.00"
+    assert (
+        app._valuation_upside_range_text(
+            {
+                "dcf_model_count": 1,
+                "dcf_upside_low_pct": 10.0,
+                "dcf_upside_high_pct": 10.0,
+            },
+            "dcf",
+        )
+        == "10.00% – 10.00%"
+    )
+    assert missing == "Unavailable"
+
+
+def test_model_counts_are_not_shown_in_any_screener_preset() -> None:
+    from stonks.config import VIEW_PRESETS
+
+    for name, columns in VIEW_PRESETS.items():
+        assert "dcf_model_count" not in columns, name
+        assert "lynch_model_count" not in columns, name
+
+
+def test_screener_source_columns_are_configured_as_open_links() -> None:
+    config = app._column_help_config(["StockAnalysis", "GuruFocus"])
+
+    assert config["StockAnalysis"]["type_config"]["display_text"] == "Open"
+    assert config["GuruFocus"]["type_config"]["display_text"] == "Open"
+
+
 def test_13f_flag_distinguishes_unflagged_from_unknown() -> None:
     assert app._fmt_flag(1) == "🐋"
     assert app._fmt_flag(0) == "✗"
@@ -158,10 +205,46 @@ def test_13f_flag_help_documents_every_glyph() -> None:
     assert "—" in help_text
 
 
-def test_current_ratio_marks_tight_liquidity() -> None:
+def test_current_ratio_marks_liquidity_bands() -> None:
     assert app._fmt_current_ratio(0.82) == "🔴 0.82"
-    assert app._fmt_current_ratio(1.4) == "1.40"
+    assert app._fmt_current_ratio(1.4) == "🟡 1.40"
+    assert app._fmt_current_ratio(2.1) == "🟢 2.10"
     assert app._fmt_current_ratio(None) == "—"
+
+
+def test_column_help_config_exposes_tooltips_for_visible_columns() -> None:
+    config = app._column_help_config(["Symbol", "Short-Term Liquidity", "Not A Column"])
+
+    assert "Not A Column" not in config
+    assert config["Symbol"]["help"] == COLUMN_HELP["symbol"]
+
+    liquidity = config["Short-Term Liquidity"]
+    assert liquidity["label"] == "Short-Term Liquidity"
+    assert "current ratio" in liquidity["help"].lower()
+
+    agreement = app._column_help_config(["Valuation Agreement"])["Valuation Agreement"]
+    assert "four valuation signals" in agreement["help"]
+
+    whale = app._column_help_config(["13F Whale"])["13F Whale"]
+    assert "45 days" in whale["help"]
+    assert "crowding is not a signal on its own" in whale["help"]
+
+
+def test_model_agreement_cells_carry_a_badge() -> None:
+    assert app._fmt_model_agreement("Strong Consensus") == "🟢 Strong Consensus"
+    assert app._fmt_model_agreement("Moderate Value") == "🟡 Moderate Value"
+    assert (
+        app._fmt_model_agreement("Model Divergence / Outlier")
+        == "🔴 Divergence / Outlier"
+    )
+    assert app._fmt_model_agreement("Cyclical Distorted") == "🟣 Cyclical Distorted"
+    assert app._fmt_model_agreement("Unrated / Insufficient Data") == (
+        "⚪ Insufficient Data"
+    )
+    assert app._fmt_model_agreement(None) == "—"
+    assert app._fmt_model_agreement("") == "—"
+    # An unknown verdict is shown as-is rather than silently blanked.
+    assert app._fmt_model_agreement("Something New") == "Something New"
 
 
 def test_cell_formatters_leave_the_sorted_frame_untouched() -> None:
@@ -169,8 +252,13 @@ def test_cell_formatters_leave_the_sorted_frame_untouched() -> None:
         {
             "symbol": ["AAA", "BBB", "CCC"],
             "Avg Upside %": [18.4, -12.0, None],
-            "Current Ratio": [0.82, 1.4, None],
+            "Short-Term Liquidity": [0.82, 1.4, None],
             "Insider Ownership %": [3.9, 1.2, None],
+            "Valuation Agreement": [
+                "Strong Consensus",
+                "Moderate Value",
+                None,
+            ],
         }
     )
     original = frame.copy(deep=True)
@@ -179,7 +267,12 @@ def test_cell_formatters_leave_the_sorted_frame_untouched() -> None:
 
     pd.testing.assert_frame_equal(frame, original)
     assert display["Avg Upside %"].tolist() == ["🟢 +18.4%", "🔴 -12.0%", "—"]
-    assert display["Current Ratio"].tolist() == ["🔴 0.82", "1.40", "—"]
+    assert display["Short-Term Liquidity"].tolist() == ["🔴 0.82", "🟡 1.40", "—"]
+    assert display["Valuation Agreement"].tolist() == [
+        "🟢 Strong Consensus",
+        "🟡 Moderate Value",
+        "—",
+    ]
     assert display["Insider Ownership %"].iloc[0] == "3.90%"
 
 
@@ -191,3 +284,8 @@ def test_column_help_states_the_formulas_that_were_unclear() -> None:
     assert "÷" in COLUMN_HELP["fcf_margin_pct"]
     assert "capped at 150%" in COLUMN_HELP["valuation_upside_capped_pct"]
     assert "Strong Consensus" in COLUMN_HELP["valuation_triangulation"]
+    # Every badge used by the cells is explained in the column guide.
+    for badge in ("🟢", "🟡", "🔴"):
+        assert badge in COLUMN_HELP["current_ratio"]
+    for badge in ("🟢", "🟡", "🔴", "🟣", "⚪"):
+        assert badge in COLUMN_HELP["valuation_triangulation"]

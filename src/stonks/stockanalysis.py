@@ -7,6 +7,7 @@ serve the whole universe and every data point without any preset filtering.
 from __future__ import annotations
 
 import json
+import math
 import time
 import urllib.request
 from collections.abc import Callable
@@ -68,6 +69,7 @@ DATA_POINT_IDS = (
     "fcf",
     "fcfGrowth5Y",
     "netIncomeGrowth5Y",
+    "ebitdaGrowth5Y",
     "cagr5y",
     "cagr10y",
     "cagr15y",
@@ -146,6 +148,7 @@ DATA_POINT_MAP: dict[str, tuple[str, Callable[[Any], Any]]] = {
     "free_cash_flow": ("fcf", _millions),
     "fcf_growth_5y_pct": ("fcfGrowth5Y", _identity),
     "net_income_growth_5y_pct": ("netIncomeGrowth5Y", _identity),
+    "ebitda_growth_5y_pct": ("ebitdaGrowth5Y", _identity),
     "return_cagr_5y_pct": ("cagr5y", _identity),
     "return_cagr_10y_pct": ("cagr10y", _identity),
     "return_cagr_15y_pct": ("cagr15y", _identity),
@@ -235,13 +238,27 @@ def _add_valuation(
 ) -> None:
     """Attach the GuruFocus-style fair values to a store row in place."""
     price = row.get("price")
-    dcf = dcf_fair_value(point.get("eps"), point.get("epsGrowth10Y"), discount_rate)
+    growth_10y = _usable_growth(point.get("epsGrowth10Y"))
+    growth_5y = _usable_growth(point.get("epsGrowth5Y"))
+    growth = growth_10y if growth_10y is not None else growth_5y
+    growth_period = 10 if growth_10y is not None else 5
+    dcf = dcf_fair_value(point.get("eps"), growth, discount_rate)
+    row["dcf_growth_rate_pct"] = growth
+    row["dcf_growth_period_years"] = growth_period if growth is not None else None
     lynch = lynch_fair_value(point.get("eps"), point.get("epsGrowth5Y"))
     row["dcf_discount_rate_pct"] = discount_rate * 100
     row["dcf_fair_value"] = dcf
     row["dcf_upside_pct"] = upside_pct(dcf, price)
     row["lynch_fair_value"] = lynch
     row["lynch_upside_pct"] = upside_pct(lynch, price)
+
+
+def _usable_growth(value: Any) -> float | None:
+    """Return a finite growth rate, or None when the feed omits it."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    growth = float(value)
+    return growth if math.isfinite(growth) else None
 
 
 def _add_investment_signals(row: dict[str, Any]) -> None:

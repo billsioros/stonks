@@ -412,3 +412,26 @@ def test_compatibility_is_unknown_for_a_stale_or_missing_report() -> None:
     )
     assert sanity.compatibility(stale).label == "Checks pending"
     assert sanity.compatibility(None).level == "unknown"
+
+
+def test_gurufocus_check_ignores_rows_from_another_accounting_basis(tmp_path) -> None:
+    store = SQLiteStore(db_path=tmp_path / "test.db")
+    store.replace_stocks(
+        [
+            {
+                "symbol": "NVDA",
+                "price": 150.0,
+                "lynch_fair_value": 234.71,
+                "lynch_fair_value_source": "valueinvesting",
+                "lynch_upside_pct": upside_pct(234.71, 150.0),
+                "guru_lynch_fair_value": 158.98,
+            }
+        ]
+    )
+
+    result = sanity.check_gurufocus_lynch(store)
+
+    # A GAAP-basis estimate is expected to differ from the ex-NRI copy; grading
+    # it would report a divergence that is not a defect, so the row is skipped.
+    assert result.ok is None
+    assert "no stored rows" in result.detail

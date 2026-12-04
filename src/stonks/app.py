@@ -16,7 +16,7 @@ from typing import Any
 import pandas as pd  # type: ignore[import-untyped]
 import streamlit as st
 
-from stonks import config, report, report_view, sanity
+from stonks import report, report_view, sanity
 from stonks.advisor import render_advisor_tab
 from stonks.backtest_view import (
     _RESULT_KEY,
@@ -50,6 +50,7 @@ from stonks.portfolio import (
     validate_lot,
 )
 from stonks.presets import POPULAR_SCREENS, default_screen
+from stonks.source_links import gurufocus_url, stockanalysis_url
 from stonks.store import SQLiteStore, is_stock_row
 
 # Bumping this resets every keyed filter widget when a screen is loaded, so a
@@ -361,6 +362,18 @@ h2 { border-bottom: 1px solid var(--border-color); padding-bottom: 8px; }
     color: var(--text-secondary);
     font-size: 0.95rem;
     font-weight: 500;
+}
+.sk-source-links {
+    display: inline-flex;
+    gap: 0.75rem;
+    font-size: 0.8rem;
+}
+.sk-source-links a {
+    color: var(--accent-primary);
+    text-decoration: none;
+}
+.sk-source-links a:hover {
+    text-decoration: underline;
 }
 .sk-symbol {
     background: var(--bg-card);
@@ -817,10 +830,35 @@ def _fmt_upside(val: float | None) -> str:
 
 
 def _fmt_current_ratio(val: float | None) -> str:
-    """Render the current ratio, marking liquidity below 1."""
+    """Render the current ratio in liquidity bands: tight, adequate, comfortable."""
     if _is_missing(val) or val is None:
         return "—"
-    return f"🔴 {val:.2f}" if val < 1.0 else f"{val:.2f}"
+    if val < 1.0:
+        return f"🔴 {val:.2f}"
+    if val < 1.5:
+        return f"🟡 {val:.2f}"
+    return f"🟢 {val:.2f}"
+
+
+# The stored verdicts stay plain text (the advisor prompt and buy tiers match on
+# them); the badge is only a display prefix.
+_MODEL_AGREEMENT_BADGES: dict[str, str] = {
+    "strong consensus": "🟢 Strong Consensus",
+    "moderate value": "🟡 Moderate Value",
+    "model divergence / outlier": "🔴 Divergence / Outlier",
+    "cyclical distorted": "🟣 Cyclical Distorted",
+    "unrated / insufficient data": "⚪ Insufficient Data",
+}
+
+
+def _fmt_model_agreement(val: object) -> str:
+    """Render the model-agreement verdict with a badge matching its strength."""
+    if _is_missing(val):
+        return "—"
+    text = str(val).strip()
+    if not text:
+        return "—"
+    return _MODEL_AGREEMENT_BADGES.get(text.lower(), text)
 
 
 def _fmt_market_cap(val: float | None) -> str:
@@ -914,12 +952,36 @@ def _format_display_frame(frame: pd.DataFrame) -> pd.DataFrame:
             display[col] = display[col].apply(_fmt_cyclical_risk)
         elif col == "Market Cap":
             display[col] = display[col].apply(_fmt_market_cap)
+        elif (
+            col.endswith(("Upside Low %", "Upside High %"))
+            and col.startswith(("DCF", "Lynch"))
+        ) or col in (
+            "DCF Fair Value Low",
+            "DCF Fair Value High",
+            "Lynch Fair Value Low",
+            "Lynch Fair Value High",
+        ):
+            is_upside = "Upside" in col
+            display[col] = display.apply(
+                lambda row, column=col, upside=is_upside: (
+                    "Unavailable"
+                    if pd.isna(row[column])
+                    else _fmt_pct(row[column])
+                    if upside
+                    else _fmt_number(row[column], 2)
+                ),
+                axis=1,
+            )
         elif col in ("PT Upside", "DCF Upside %", "Lynch Upside %", "Avg Upside %"):
             display[col] = display[col].apply(_fmt_upside)
-        elif col == "Current Ratio":
+        elif col == "Short-Term Liquidity":
             display[col] = display[col].apply(_fmt_current_ratio)
+        elif col == "Valuation Agreement":
+            display[col] = display[col].apply(_fmt_model_agreement)
         elif col == "Portfolio Correlation":
             display[col] = display[col].apply(_fmt_correlation)
+        elif col in ("DCF Upside Range", "Lynch Upside Range"):
+            continue
         elif "%" in col or "Upside" in col or "Short" in col:
             display[col] = display[col].apply(_fmt_pct)
         elif col in (
@@ -936,6 +998,29 @@ def _format_display_frame(frame: pd.DataFrame) -> pd.DataFrame:
         ):
             display[col] = display[col].apply(lambda x: _fmt_number(x, 2))
     return display
+
+
+def _valuation_range_text(row: dict[str, Any] | pd.Series, prefix: str) -> str:
+    """Render both model-spread endpoints, including for a single estimate."""
+    count = row.get(f"{prefix}_model_count", 0)
+    if _is_missing(count) or count == 0:
+        return "Unavailable"
+    low = row.get(f"{prefix}_fair_value_low")
+    high = row.get(f"{prefix}_fair_value_high")
+    if _is_missing(low) or _is_missing(high):
+        return "Unavailable"
+    return f"{_fmt_number(low, 2)} – {_fmt_number(high, 2)}"
+
+
+def _valuation_upside_range_text(row: dict[str, Any] | pd.Series, prefix: str) -> str:
+    """Render upside endpoints consistently with the fair-value range."""
+    count = row.get(f"{prefix}_model_count", 0)
+    low = row.get(f"{prefix}_upside_low_pct")
+    high = row.get(f"{prefix}_upside_high_pct")
+    if _is_missing(count) or count == 0 or _is_missing(low) or _is_missing(high):
+        return "Unavailable"
+    low_text = _fmt_pct(low)
+    return f"{low_text} – {_fmt_pct(high)}"
 
 
 # Green, blue and amber tints grade how many of the five buy signals line up.
@@ -996,55 +1081,45 @@ def apply_screen_state(screen: dict[str, Any]) -> None:
     )
 
 
-def _next_attempt_text(raw: Any, *, now: float) -> str:
-    """Describe the recorded next attempt, tolerating missing or bad metadata."""
-    try:
-        when = float(raw)
-    except (TypeError, ValueError):
-        return ""
-    remaining = min(when - now, config.WORKER_INTERVAL_MINUTES * 60)
-    if remaining <= 0:
-        return " Next attempt due now."
-    if remaining < 60:
-        return " Next attempt in <1m."
-    return f" Next attempt in {int(remaining // 60)}m."
+FAIR_VALUE_REFRESH_WINDOW_HOURS = 24
 
 
-def live_sync_state(
-    sync_info: dict[str, Any], *, now: float | None = None
+def provider_state(
+    sync_info: dict[str, Any],
+    *,
+    label: str,
+    key: str,
+    window_hours: int = FAIR_VALUE_REFRESH_WINDOW_HOURS,
+    now: float | None = None,
 ) -> sanity.Badge:
-    """Judge the worker from its last recorded attempt, not from a constant."""
+    """Show one provider's last refresh and any recorded error."""
     moment = now if now is not None else time.time()
-    next_text = _next_attempt_text(sync_info.get("next_sync_at"), now=moment)
-    if sync_info.get("last_sync_status") == "failed":
-        return sanity.Badge(
-            "fail", "Live Sync", f"Last sync attempt failed.{next_text}"
-        )
-
-    success_at = sync_info.get("last_successful_sync_at")
+    success_at = sync_info.get(f"last_{key}_success_at")
+    error = str(sync_info.get(f"last_{key}_error") or "").strip()
     if not success_at:
-        return sanity.Badge(
-            "unknown", "Live Sync", f"No successful sync recorded.{next_text}"
-        )
+        detail = f"No {label} refresh recorded."
+        if error:
+            return sanity.Badge("fail", label, f"{detail} Last error: {error}")
+        return sanity.Badge("unknown", label, detail)
     try:
         age = max(0.0, moment - float(success_at))
     except (TypeError, ValueError):
-        return sanity.Badge(
-            "unknown", "Live Sync", f"Unreadable sync timestamp.{next_text}"
-        )
+        return sanity.Badge("unknown", label, "Unreadable refresh timestamp.")
 
     if age < 3600:
-        age_text = f"{int(age // 60)}m ago"
+        age_text = f"{int(age // 60)}m"
     else:
-        age_text = f"{int(age // 3600)}h {int((age % 3600) // 60)}m ago"
-    detail = f"Last successful sync {age_text}."
-    if age > config.SYNC_ACTIVE_WINDOW_MINUTES * 60:
+        age_text = f"{int(age // 3600)}h {int((age % 3600) // 60)}m"
+    detail = f"Last refreshed {age_text} ago."
+    if error:
+        return sanity.Badge("fail", label, f"{detail} Last error: {error}")
+    if age > window_hours * 3600:
         return sanity.Badge(
-            "fail",
-            "Live Sync",
-            f"{detail} Outside the active sync window.{next_text}",
+            "unknown",
+            label,
+            f"{detail} Older than the {window_hours}h freshness window.",
         )
-    return sanity.Badge("ok", "Live Sync", f"{detail}{next_text}")
+    return sanity.Badge("ok", label, detail)
 
 
 def _pipeline_summary(sync_info: dict[str, Any]) -> str:
@@ -1076,9 +1151,23 @@ def render_header(store: SQLiteStore) -> None:
     sync_info["last_successful_sync_at"] = store.get_metadata("last_successful_sync_at")
     sync_info["last_sync_error"] = store.get_metadata("last_sync_error")
     sync_info["next_sync_at"] = store.get_metadata("next_sync_at")
+    for key in (
+        "last_stockanalysis_success_at",
+        "last_stockanalysis_error",
+        "last_gurufocus_success_at",
+        "last_gurufocus_error",
+        "last_hedgefollow_success_at",
+        "last_hedgefollow_error",
+    ):
+        sync_info[key] = store.get_metadata(key)
     badges = (
-        live_sync_state(sync_info),
-        sanity.compatibility(sanity.load_report(store)),
+        provider_state(sync_info, label="StockAnalysis", key="stockanalysis"),
+        provider_state(
+            sync_info,
+            label="Fair Values (GuruFocus, ValueInvesting)",
+            key="gurufocus",
+        ),
+        provider_state(sync_info, label="HedgeFollow", key="hedgefollow"),
     )
     pills = "".join(
         f'<span class="sk-badge sk-badge-{badge.level}" title="{_escape(badge.detail)}">'
@@ -1375,14 +1464,28 @@ def render_top_filters() -> dict[str, Any]:
     return filters  # type: ignore[no-any-return]
 
 
-def _column_guide_markdown(columns: Sequence[str]) -> str:
-    """A one-line-per-column glossary for the columns currently on screen."""
-    rows = [
-        f"- **{COLUMN_DISPLAY_NAMES.get(column, column)}** — {COLUMN_HELP[column]}"
-        for column in columns
-        if column in COLUMN_HELP
-    ]
-    return "\n".join(rows)
+def _column_help_config(
+    display_columns: Sequence[str],
+) -> dict[str, Any]:
+    """Header tooltips for the on-screen columns, from the shared glossary."""
+    help_by_label = {
+        COLUMN_DISPLAY_NAMES.get(column, column): text
+        for column, text in COLUMN_HELP.items()
+    }
+    config: dict[str, Any] = {}
+    for label in display_columns:
+        if label not in help_by_label:
+            continue
+        if label in {"StockAnalysis", "GuruFocus"}:
+            config[label] = st.column_config.LinkColumn(
+                label,
+                width="small",
+                display_text="Open",
+                help=help_by_label[label],
+            )
+        else:
+            config[label] = st.column_config.Column(label, help=help_by_label[label])
+    return config
 
 
 def _sync_time_text(raw: str | None) -> str:
@@ -1530,12 +1633,24 @@ def render_screener_table() -> None:
         ]
     else:
         visible_cols = [c for c in preset_cols]
+    visible_cols = list(
+        dict.fromkeys([*visible_cols, "stockanalysis_link", "gurufocus_link"])
+    )
 
     if not page_rows:
         st.info("No stocks to display. Run the worker to populate data.")
         return
 
     page_df = pd.DataFrame(page_rows)
+    page_df["stockanalysis_link"] = page_df["symbol"].map(stockanalysis_url)
+    page_df["gurufocus_link"] = page_df["symbol"].map(gurufocus_url)
+    for prefix in ("dcf", "lynch"):
+        page_df[f"{prefix}_fair_value_range"] = page_df.apply(
+            lambda row, key=prefix: _valuation_range_text(row, key), axis=1
+        )
+        page_df[f"{prefix}_upside_range"] = page_df.apply(
+            lambda row, key=prefix: _valuation_upside_range_text(row, key), axis=1
+        )
 
     raw_symbols = [row.get("symbol") for row in page_rows]
 
@@ -1579,7 +1694,7 @@ def render_screener_table() -> None:
             color = tint_colors[int(row.name)]
             return [f"background-color: {color}" if color else ""] * len(row)
 
-        display_df = display_df.style.apply(_tint_row, axis=1)  # type: ignore[assignment]
+        display_df = display_df.style.apply(_tint_row, axis=1)
 
     # The report speaks for the whole filtered universe, not just this page.
     report_rows, _, _ = store.get_stocks(
@@ -1603,6 +1718,7 @@ def render_screener_table() -> None:
         width="stretch",
         hide_index=True,
         height=_screener_table_height(row_count),
+        column_config=_column_help_config(list(display_df.columns)),
         on_select="rerun",
         selection_mode="single-row",
         key=(
@@ -1662,11 +1778,6 @@ def render_screener_table() -> None:
         mime="text/csv",
         key="download_csv",
     )
-
-    guide = _column_guide_markdown(visible_cols)
-    if guide:
-        with st.expander("📖 What the columns mean"):
-            st.markdown(guide)
 
 
 def _watchlist_stock(store: SQLiteStore, ticker: str) -> dict[str, Any] | None:

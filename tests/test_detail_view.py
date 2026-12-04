@@ -171,6 +171,11 @@ def test_detail_overview_renders_the_card_layout() -> None:
         assert not at.exception
         rendered = " ".join(str(el.proto.body) for el in at.get("html"))
         assert 'class="sk-page-ticker"' in rendered
+        assert 'href="https://stockanalysis.com/stocks/zzdet/"' in rendered
+        assert (
+            'href="https://www.gurufocus.com/term/'
+            'intrinsic-value-dcf-earnings-based/ZZDET"' in rendered
+        )
         assert 'class="sk-symbol"' in rendered
         assert 'class="sk-range-track"' in rendered
         assert 'class="sk-pills"' in rendered

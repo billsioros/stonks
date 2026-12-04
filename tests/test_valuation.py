@@ -34,6 +34,9 @@ class TestDcfFairValue:
         assert cheap is not None and dear is not None
         assert cheap > dear
 
+    def test_non_finite_discount_rate_is_unavailable(self) -> None:
+        assert valuation.dcf_fair_value(2.0, 15.0, discount_rate=float("nan")) is None
+
 
 class TestDcfDiscountRate:
     def test_yield_is_rounded_up_then_premium_added(self) -> None:
@@ -70,6 +73,63 @@ class TestLynchFairValue:
     def test_negative_or_missing_earnings_yield_none(self) -> None:
         assert valuation.lynch_fair_value(-2.0, 15.0) is None
         assert valuation.lynch_fair_value(2.0, None) is None
+
+    def test_gurufocus_lynch_uses_bank_growth_input(self) -> None:
+        value = valuation.gurufocus_lynch_fair_value(
+            2.0, 20.0, net_income_growth_5y_pct=10.0, industry="Banks - Regional"
+        )
+        assert value == pytest.approx(20.0)
+
+    def test_gurufocus_lynch_uses_ebitda_growth_for_non_banks(self) -> None:
+        value = valuation.gurufocus_lynch_fair_value(
+            2.0, 20.0, net_income_growth_5y_pct=10.0, industry="Software"
+        )
+        assert value == pytest.approx(40.0)
+
+
+def test_internal_valuation_range_uses_only_fresh_internal_estimates() -> None:
+    result = valuation.internal_valuation_range(
+        [
+            {"model": "gf_lynch", "value": 80.0, "calculated_at": 1000},
+            {"model": "vi_lynch", "value": 120.0, "calculated_at": 1000},
+        ],
+        price=100.0,
+        now=1001,
+    )
+
+    assert result["low"] == 80.0
+    assert result["high"] == 120.0
+    assert result["upside_low"] == pytest.approx(-20.0)
+    assert result["upside_high"] == pytest.approx(20.0)
+    assert result["model_count"] == 2
+
+
+def test_internal_valuation_range_excludes_stale_and_non_finite_estimates() -> None:
+    result = valuation.internal_valuation_range(
+        [
+            {"model": "gf_lynch", "value": 80.0, "calculated_at": 100},
+            {"model": "vi_lynch", "value": float("nan"), "calculated_at": 1000},
+        ],
+        price=100.0,
+        now=1000,
+        max_age_seconds=10,
+    )
+
+    assert result["low"] is None
+    assert result["high"] is None
+    assert result["model_count"] == 0
+
+
+def test_internal_valuation_range_shows_one_model_as_a_single_point() -> None:
+    result = valuation.internal_valuation_range(
+        [{"model": "gf_dcf", "value": 90.0, "calculated_at": 1000}],
+        price=100.0,
+        now=1001,
+    )
+
+    assert result["low"] == result["high"] == 90.0
+    assert result["upside_low"] == result["upside_high"] == pytest.approx(-10.0)
+    assert result["model_count"] == 1
 
 
 def test_evaluate_cyclical_peak_risk() -> None:

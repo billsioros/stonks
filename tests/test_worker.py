@@ -39,9 +39,15 @@ def _stub_discount_rate(monkeypatch, rate: float = 0.11) -> None:
     monkeypatch.setattr("stonks.worker.current_discount_rate", lambda: rate)
 
 
-def _stub_largest_buys(monkeypatch, buys={"AAA": 1_000_000.0}) -> None:
+_DEFAULT_BUYS = object()
+
+
+def _stub_largest_buys(
+    monkeypatch, buys: dict[str, float] | None | object = _DEFAULT_BUYS
+) -> None:
     """Keep the job offline: the real lookup scrapes HedgeFollow."""
-    monkeypatch.setattr("stonks.worker.fetch_largest_buys", lambda: buys)
+    value = {"AAA": 1_000_000.0} if buys is _DEFAULT_BUYS else buys
+    monkeypatch.setattr("stonks.worker.fetch_largest_buys", lambda: value)
 
 
 def test_job_persists_every_fetched_row(monkeypatch):
@@ -69,35 +75,46 @@ def test_job_persists_every_fetched_row(monkeypatch):
     store.save_metadata.assert_any_call("universe_size", 2)
 
 
-def test_job_keeps_last_known_gurufocus_values_when_refresh_is_throttled(
+def test_job_does_not_restore_provider_values_into_internal_valuation_fields(
     monkeypatch,
 ):
     store = _stub_store(monkeypatch)
     _stub_discount_rate(monkeypatch)
     _stub_largest_buys(monkeypatch)
-    previous = {
-        "symbol": "AAA",
-        "price": 100.0,
-        "dcf_fair_value": 150.0,
-        "guru_dcf_fair_value": 150.0,
-        "lynch_fair_value": 120.0,
-        "guru_lynch_fair_value": 120.0,
-        "eps_growth_10y_pct": 15.0,
-    }
-    store.get_stocks.side_effect = [([previous], 1, 1), ([], 0, 0)]
+    store.get_stocks.return_value = ([], 0, 0)
     monkeypatch.setattr(worker, "enrich_gurufocus_values", lambda s: 0)
-    rows = [{"symbol": "AAA", "price": 120.0}]
+    rows = [{"symbol": "AAA", "price": 120.0, "dcf_fair_value": 70.0}]
     monkeypatch.setattr("stonks.worker.fetch_rows", lambda discount_rate=None: rows)
 
     job()
 
-    assert rows[0]["guru_dcf_fair_value"] == 150.0
-    assert rows[0]["dcf_fair_value"] == 150.0
-    assert rows[0]["dcf_upside_pct"] == pytest.approx(25.0)
-    assert rows[0]["guru_lynch_fair_value"] == 120.0
-    assert rows[0]["lynch_fair_value"] == 120.0
-    assert rows[0]["lynch_upside_pct"] == pytest.approx(0.0)
-    assert rows[0]["eps_growth_10y_pct"] == 15.0
+    stored_rows = store.replace_stocks.call_args.args[0]
+    assert stored_rows[0]["dcf_fair_value"] == 70.0
+    assert "guru_dcf_fair_value" not in stored_rows[0]
+    assert "guru_lynch_fair_value" not in stored_rows[0]
+
+
+def test_job_succeeds_using_stored_gurufocus_values_when_refresh_is_unavailable(
+    monkeypatch,
+):
+    store = _stub_store(monkeypatch)
+    _stub_discount_rate(monkeypatch)
+    _stub_largest_buys(monkeypatch)
+    monkeypatch.setattr(
+        "stonks.worker.fetch_rows",
+        lambda discount_rate=None: [{"symbol": "AAA", "price": 10.0}],
+    )
+    monkeypatch.setattr(worker, "enrich_gurufocus_values", lambda s: 0)
+
+    job()
+
+    store.save_metadata.assert_any_call("last_sync_status", "success")
+    errors = [
+        call.args[1]
+        for call in store.save_metadata.call_args_list
+        if call.args[0] == "last_sync_error"
+    ]
+    assert not any("GuruFocus" in error for error in errors)
 
 
 def test_sanity_log_flags_an_unverifiable_check(monkeypatch, caplog):
@@ -632,6 +649,51 @@ def test_job_persists_success_metadata(monkeypatch, tmp_path) -> None:
     job()
     assert store.get_metadata("last_sync_status") == "success"
     assert store.get_metadata("last_successful_sync_at") is not None
+
+
+def test_job_records_per_provider_health_metadata(monkeypatch, tmp_path) -> None:
+    store = _real_store(monkeypatch, tmp_path)
+    _stub_discount_rate(monkeypatch)
+    monkeypatch.setattr(worker, "fetch_rows", lambda *a, **k: [{"symbol": "AAPL"}])
+    monkeypatch.setattr(worker, "fetch_largest_buys", lambda: set())
+
+    job()
+
+    assert store.get_metadata("last_stockanalysis_success_at") is not None
+    assert store.get_metadata("last_stockanalysis_error") == ""
+    assert store.get_metadata("last_hedgefollow_success_at") is not None
+    assert store.get_metadata("last_hedgefollow_error") == ""
+
+
+def test_job_records_stockanalysis_failure_metadata(monkeypatch, tmp_path) -> None:
+    store = _real_store(monkeypatch, tmp_path)
+    _stub_discount_rate(monkeypatch)
+    monkeypatch.setattr(
+        worker,
+        "fetch_rows",
+        lambda *a, **k: (_ for _ in ()).throw(OSError("screener down")),
+    )
+
+    job()
+
+    assert "screener down" in store.get_metadata("last_stockanalysis_error")
+    assert store.get_metadata("last_stockanalysis_success_at") is None
+
+
+def test_job_records_hedgefollow_failure_metadata(monkeypatch, tmp_path) -> None:
+    store = _real_store(monkeypatch, tmp_path)
+    _stub_discount_rate(monkeypatch)
+    monkeypatch.setattr(worker, "fetch_rows", lambda *a, **k: [{"symbol": "AAPL"}])
+
+    def blocked() -> set[str]:
+        raise worker.HedgeFollowUnavailable("hedgefollow blocked")
+
+    monkeypatch.setattr(worker, "fetch_largest_buys", blocked)
+
+    job()
+
+    assert "hedgefollow blocked" in store.get_metadata("last_hedgefollow_error")
+    assert store.get_metadata("last_hedgefollow_success_at") is None
 
 
 def test_failed_sync_schedules_a_near_term_retry(monkeypatch, tmp_path) -> None:

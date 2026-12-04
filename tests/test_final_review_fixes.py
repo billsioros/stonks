@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from datetime import date
 from pathlib import Path
 from typing import Any
@@ -102,10 +103,24 @@ def test_as_of_and_today_are_passed_through_the_dossier(monkeypatch: Any) -> Non
     assert captured["today"] == date(2026, 11, 23)
 
 
-def test_failed_first_sync_is_red_and_bad_metadata_is_tolerated() -> None:
-    assert app.live_sync_state({"last_sync_status": "failed"}).level == "fail"
+def test_provider_badge_is_red_on_error_and_tolerates_bad_metadata() -> None:
     assert (
-        app.live_sync_state({"last_successful_sync_at": "not-a-time"}).level
+        app.provider_state(
+            {
+                "last_gurufocus_success_at": time.time(),
+                "last_gurufocus_error": "fetch failed",
+            },
+            label="Fair Values",
+            key="gurufocus",
+        ).level
+        == "fail"
+    )
+    assert (
+        app.provider_state(
+            {"last_gurufocus_success_at": "not-a-time"},
+            label="Fair Values",
+            key="gurufocus",
+        ).level
         == "unknown"
     )
 

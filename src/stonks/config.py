@@ -31,7 +31,17 @@ SCREENER_TABLE_MAX_HEIGHT: int = 480
 # ── Column display names ────────────────────────────────────────────
 # Columns computed for the displayed page rather than read from the stocks
 # table: they must stay out of SQL filters, sorting and schema checks.
-VIRTUAL_COLUMNS: frozenset[str] = frozenset({"portfolio_correlation"})
+VIRTUAL_COLUMNS: frozenset[str] = frozenset(
+    {
+        "portfolio_correlation",
+        "dcf_fair_value_range",
+        "dcf_upside_range",
+        "lynch_fair_value_range",
+        "lynch_upside_range",
+        "stockanalysis_link",
+        "gurufocus_link",
+    }
+)
 
 COLUMN_DISPLAY_NAMES: dict[str, str] = {
     "symbol": "Symbol",
@@ -51,7 +61,7 @@ COLUMN_DISPLAY_NAMES: dict[str, str] = {
     "roa_pct": "ROA %",
     "roe_pct": "ROE %",
     "roic_pct": "ROIC %",
-    "current_ratio": "Current Ratio",
+    "current_ratio": "Short-Term Liquidity",
     "debt_to_equity": "D/E",
     "fcf_margin_pct": "FCF Margin %",
     "revenue_growth_5y_pct": "Rev Growth 5Y %",
@@ -84,7 +94,7 @@ COLUMN_DISPLAY_NAMES: dict[str, str] = {
     "shares_insiders_pct": "Shares Insiders (Ratio)",
     "shares_insiders_percent": "Insider Ownership %",
     "cyclical_peak_risk": "Cyclical Peak Risk",
-    "valuation_triangulation": "Model Agreement",
+    "valuation_triangulation": "Valuation Agreement",
     "valuation_upside_capped_pct": "Avg Upside %",
     "industry": "Industry",
     "short_pct": "Short % Shares",
@@ -94,8 +104,22 @@ COLUMN_DISPLAY_NAMES: dict[str, str] = {
     "dcf_upside_pct": "DCF Upside %",
     "lynch_fair_value": "Lynch Fair Value",
     "lynch_upside_pct": "Lynch Upside %",
+    "dcf_fair_value_low": "DCF Fair Value Low",
+    "dcf_fair_value_high": "DCF Fair Value High",
+    "dcf_upside_low_pct": "DCF Upside Low %",
+    "dcf_upside_high_pct": "DCF Upside High %",
+    "lynch_fair_value_low": "Lynch Fair Value Low",
+    "lynch_fair_value_high": "Lynch Fair Value High",
+    "lynch_upside_low_pct": "Lynch Upside Low %",
+    "lynch_upside_high_pct": "Lynch Upside High %",
+    "dcf_fair_value_range": "DCF Fair Value Range",
+    "dcf_upside_range": "DCF Upside Range",
+    "lynch_fair_value_range": "Lynch Fair Value Range",
+    "lynch_upside_range": "Lynch Upside Range",
     "hedge_fund_buys": "13F Whale",
     "portfolio_correlation": "Portfolio Correlation",
+    "stockanalysis_link": "StockAnalysis",
+    "gurufocus_link": "GuruFocus",
 }
 
 # ── Column help texts ──────────────────────────────────────────────
@@ -121,7 +145,9 @@ COLUMN_HELP: dict[str, str] = {
     "roe_pct": "Net income divided by shareholders' equity, in percent.",
     "roic_pct": "Operating profit after tax divided by invested capital, in percent.",
     "current_ratio": (
-        "Current assets ÷ current liabilities; below 1 means short-term bills "
+        "The current ratio: current assets ÷ current liabilities, i.e. how many "
+        "times short-term bills are covered by short-term assets. 🟢 1.5+ "
+        "comfortable, 🟡 1.0–1.5 adequate, 🔴 below 1.0 means short-term bills "
         "exceed short-term assets."
     ),
     "debt_to_equity": "Total debt divided by shareholders' equity.",
@@ -157,9 +183,12 @@ COLUMN_HELP: dict[str, str] = {
     "shares_insiders_percent": "Insiders' stake as a percentage, where 5.0 means 5%.",
     "cyclical_peak_risk": "1 when a cyclical stock screens cheap on peak earnings.",
     "valuation_triangulation": (
-        "Verdict on how many valuation signals agree: Strong Consensus, Moderate "
-        "Value, Model Divergence / Outlier, Cyclical Distorted, or Unrated / "
-        "Insufficient Data."
+        "How many of four valuation signals agree — DCF, Lynch, analyst price "
+        "target and PEG. Upside counts as bullish above +15%; PEG counts as "
+        "bullish between 0 and 1.5. 🟢 Strong Consensus 3+, 🟡 Moderate Value 2, "
+        "🔴 Divergence / Outlier 0–1 signals or one model over +150% with no "
+        "support, 🟣 Cyclical Distorted (peak-cycle earnings), ⚪ Insufficient "
+        "Data (fewer than two models report a value)."
     ),
     "valuation_upside_capped_pct": (
         "Average model upside per stock, capped at 150% so one outlier cannot "
@@ -169,10 +198,25 @@ COLUMN_HELP: dict[str, str] = {
     "short_pct": "Shares sold short as a percentage of the float.",
     "rating": "Analyst consensus rating.",
     "pt_upside_pct": "Median analyst price target versus today's price, in percent.",
-    "dcf_fair_value": "Vendor discounted-cash-flow value per share.",
+    "dcf_fair_value": (
+        "Internally calculated discounted-cash-flow value per share. Provider "
+        "published values are stored separately as verification checks."
+    ),
     "dcf_upside_pct": "DCF fair value versus today's price, in percent.",
     "lynch_fair_value": "Growth-adjusted fair value per share, in the Lynch style.",
     "lynch_upside_pct": "Lynch fair value versus today's price, in percent.",
+    "dcf_fair_value_low": "Lower end of the fresh internal DCF model spread, in the stock's currency.",
+    "dcf_fair_value_high": "Upper end of the fresh internal DCF model spread, in the stock's currency.",
+    "dcf_upside_low_pct": "Upside at the lower end of the internal DCF range versus today's price.",
+    "dcf_upside_high_pct": "Upside at the upper end of the internal DCF range versus today's price.",
+    "lynch_fair_value_low": "Lower end of the fresh internal Lynch model spread, in the stock's currency.",
+    "lynch_fair_value_high": "Upper end of the fresh internal Lynch model spread, in the stock's currency.",
+    "lynch_upside_low_pct": "Upside at the lower end of the internal Lynch range versus today's price.",
+    "lynch_upside_high_pct": "Upside at the upper end of the internal Lynch range versus today's price.",
+    "dcf_fair_value_range": "Lower and upper endpoints across fresh internal DCF estimates. Equal endpoints mean only one distinct estimate is available; this is not a confidence interval.",
+    "dcf_upside_range": "Lower and upper DCF upside endpoints against today's price; equal endpoints mean only one estimate is available.",
+    "lynch_fair_value_range": "Lower and upper endpoints across fresh internal Lynch estimates. Equal endpoints mean only one distinct estimate is available; this is not a confidence interval.",
+    "lynch_upside_range": "Lower and upper Lynch upside endpoints against today's price; equal endpoints mean only one estimate is available.",
     "hedge_fund_buys": (
         "🐋 when the stock is in HedgeFollow's largest hedge-fund buys, ✗ when "
         "it is in the feed but not on that list, and — when HedgeFollow has no "
@@ -186,6 +230,8 @@ COLUMN_HELP: dict[str, str] = {
         "⚠️ marks the 0.70 high-correlation threshold; blank means insufficient "
         "history."
     ),
+    "stockanalysis_link": "Open this company's StockAnalysis overview.",
+    "gurufocus_link": "Open this company's GuruFocus earnings DCF page.",
 }
 
 # ── View presets ─────────────────────────────────────────────────────
@@ -199,10 +245,10 @@ VIEW_PRESETS: dict[str, list[str]] = {
         "pe_ratio",
         "dividend_yield_pct",
         "beta",
-        "dcf_fair_value",
-        "dcf_upside_pct",
-        "lynch_fair_value",
-        "lynch_upside_pct",
+        "dcf_fair_value_range",
+        "dcf_upside_range",
+        "lynch_fair_value_range",
+        "lynch_upside_range",
         "valuation_triangulation",
         "valuation_upside_capped_pct",
         "shares_insiders_percent",
@@ -223,10 +269,10 @@ VIEW_PRESETS: dict[str, list[str]] = {
         "ps_ratio",
         "peg_ratio",
         "ev_to_ebitda",
-        "dcf_fair_value",
-        "dcf_upside_pct",
-        "lynch_fair_value",
-        "lynch_upside_pct",
+        "dcf_fair_value_range",
+        "dcf_upside_range",
+        "lynch_fair_value_range",
+        "lynch_upside_range",
         "hedge_fund_buys",
     ],
     "Profitability": [
@@ -268,10 +314,10 @@ VIEW_PRESETS: dict[str, list[str]] = {
         "ev_to_ebitda",
         "short_pct",
         "rating",
-        "dcf_fair_value",
-        "dcf_upside_pct",
-        "lynch_fair_value",
-        "lynch_upside_pct",
+        "dcf_fair_value_range",
+        "dcf_upside_range",
+        "lynch_fair_value_range",
+        "lynch_upside_range",
         "valuation_triangulation",
         "valuation_upside_capped_pct",
         "shares_insiders_percent",
@@ -282,7 +328,14 @@ VIEW_PRESETS: dict[str, list[str]] = {
     ],
     # The ratio duplicate stays in the schema and numeric filters, but never in
     # a display preset: 0.05 and 5.0 describe the same insider stake.
-    "All Columns": [c for c in COLUMN_DISPLAY_NAMES if c != "shares_insiders_pct"],
+    "All Columns": [
+        c
+        for c in COLUMN_DISPLAY_NAMES
+        if c != "shares_insiders_pct"
+        and not c.endswith(
+            ("_low_pct", "_high_pct", "_fair_value_low", "_fair_value_high")
+        )
+    ],
 }
 
 # ── Numeric filter columns ──────────────────────────────────────────
@@ -332,8 +385,16 @@ NUMERIC_FILTER_COLUMNS: list[str] = [
     "short_pct",
     "pt_upside_pct",
     "dcf_fair_value",
+    "dcf_fair_value_low",
+    "dcf_fair_value_high",
+    "dcf_upside_low_pct",
+    "dcf_upside_high_pct",
     "dcf_upside_pct",
     "lynch_fair_value",
+    "lynch_fair_value_low",
+    "lynch_fair_value_high",
+    "lynch_upside_low_pct",
+    "lynch_upside_high_pct",
     "lynch_upside_pct",
     "hedge_fund_buys",
 ]
