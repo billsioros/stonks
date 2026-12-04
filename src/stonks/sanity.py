@@ -30,6 +30,7 @@ from typing import Any
 
 from stonks.backtest import run_backtest
 from stonks.config import WORKER_INTERVAL_MINUTES
+from stonks.gurufocus import SOURCE_GURUFOCUS
 from stonks.hedgefollow import HedgeFollowUnavailable, fetch_largest_buys
 from stonks.presets import default_screen
 from stonks.stockanalysis import fetch_rows
@@ -282,6 +283,7 @@ def _check_gurufocus_reference(
     displayed_column: str,
     reference_column: str,
     upside_column: str,
+    source_column: str,
     sample_size: int,
 ) -> CheckResult:
     """Compare a displayed fair value with the published GuruFocus copy.
@@ -289,6 +291,10 @@ def _check_gurufocus_reference(
     The worker stores each fetched estimate twice: in the displayed column and
     in a hidden reference column. Comparing the two catches unit, copy and
     persistence regressions without depending on a live scrape at check time.
+
+    Only rows whose displayed value came from GuruFocus are comparable: a
+    fallback provider reports on a different accounting basis, so its numbers
+    are expected to differ and must not be graded against the GuruFocus copy.
     """
     platform = "GuruFocus"
     # References are only published for the default-screen rows, which are not
@@ -303,6 +309,11 @@ def _check_gurufocus_reference(
     for row in rows:
         reference = row.get(reference_column)
         if not isinstance(reference, (int, float)) or isinstance(reference, bool):
+            continue
+        source = row.get(source_column)
+        # Rows written before the source column existed have no label but were
+        # copied from the GuruFocus reference, so they still count.
+        if source not in (None, "", SOURCE_GURUFOCUS):
             continue
         checked += 1
         displayed = row.get(displayed_column)
@@ -350,6 +361,7 @@ def check_gurufocus_dcf(store: SQLiteStore, sample_size: int = 50) -> CheckResul
         displayed_column="dcf_fair_value",
         reference_column="guru_dcf_fair_value",
         upside_column="dcf_upside_pct",
+        source_column="dcf_fair_value_source",
         sample_size=sample_size,
     )
 
@@ -363,6 +375,7 @@ def check_gurufocus_lynch(store: SQLiteStore, sample_size: int = 50) -> CheckRes
         displayed_column="lynch_fair_value",
         reference_column="guru_lynch_fair_value",
         upside_column="lynch_upside_pct",
+        source_column="lynch_fair_value_source",
         sample_size=sample_size,
     )
 

@@ -35,6 +35,14 @@ STATEMENT_LABELS = {
 }
 METRICS_KEYS = ("ratios", "evRatios", "margins", "shares")
 
+# Fair values are only comparable within one accounting basis. GuruFocus
+# publishes an ex-non-recurring-items basis; the fallback providers publish GAAP
+# trailing-twelve-months figures.
+SOURCE_LABELS = {
+    "gurufocus": "GuruFocus (ex-NRI)",
+    "valueinvesting": "ValueInvesting (GAAP)",
+}
+
 
 # ── Formatting helpers ───────────────────────────────────────────────
 
@@ -343,6 +351,46 @@ def _render_news(items: list[dict[str, Any]]) -> None:
     _html(f'<div class="sk-news">{"".join(blocks)}</div>')
 
 
+def _fair_value_basis_cells(row: dict[str, Any]) -> list[tuple[str, str]]:
+    """Name each fair value's accounting basis and reconcile it with GuruFocus.
+
+    Two providers can disagree by tens of percent without either being wrong:
+    GuruFocus multiplies an ex-non-recurring EPS, the fallbacks multiply GAAP
+    TTM EPS. Showing the basis, and the second estimate when both exist, keeps
+    the headline number from silently switching meaning between syncs.
+    """
+    cells: list[tuple[str, str]] = []
+    for label, value_field, source_field in (
+        ("DCF basis", "dcf_fair_value", "dcf_fair_value_source"),
+        ("Lynch basis", "lynch_fair_value", "lynch_fair_value_source"),
+    ):
+        if row.get(value_field) is None:
+            continue
+        source = row.get(source_field)
+        label_text = SOURCE_LABELS.get(source, "Model (GAAP)") if source else None
+        cells.append((label, label_text or "Model (GAAP)"))
+
+    for label, value_field, reference_field in (
+        ("DCF", "dcf_fair_value", "guru_dcf_fair_value"),
+        ("Lynch", "lynch_fair_value", "guru_lynch_fair_value"),
+    ):
+        shown = row.get(value_field)
+        reference = row.get(reference_field)
+        if isinstance(shown, bool) or not isinstance(shown, (int, float)):
+            continue
+        if isinstance(reference, bool) or not isinstance(reference, (int, float)):
+            continue
+        if reference <= 0:
+            continue
+        if row.get(f"{value_field}_source") == "gurufocus":
+            continue
+        cells.append((f"GuruFocus {label} (ex-NRI)", format_cell(reference)))
+        cells.append(
+            (f"{label} basis spread", format_pct((shown / reference - 1) * 100))
+        )
+    return cells
+
+
 def _render_overview(
     store: SQLiteStore,
     symbol: str,
@@ -377,6 +425,7 @@ def _render_overview(
 
     _render_cells(
         [
+            *_fair_value_basis_cells(row),
             ("Revenue (TTM)", format_cell(overview.get("revenue"))),
             ("Revenue growth", format_cell(overview.get("revenue_growth"))),
             ("Net income (TTM)", format_cell(overview.get("net_income"))),

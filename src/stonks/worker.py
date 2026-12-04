@@ -60,6 +60,8 @@ _GURU_CARRY_FIELDS = (
     "lynch_fair_value",
     "guru_lynch_fair_value",
     "eps_growth_10y_pct",
+    "dcf_fair_value_source",
+    "lynch_fair_value_source",
 )
 _FAIR_VALUE_UPSIDE_FIELDS = {
     "dcf_fair_value": "dcf_upside_pct",
@@ -103,6 +105,10 @@ def _restore_gurufocus_values(
             if fair_value is not None:
                 row[fair_field] = fair_value
                 row[upside_field] = upside_pct(fair_value, row.get("price"))
+            # Keep the accounting basis attached to the value being carried.
+            source_field = f"{fair_field}_source"
+            if carried.get(source_field) is not None:
+                row[source_field] = carried[source_field]
         for field in (*_GURU_REFERENCE_FIELDS, "eps_growth_10y_pct"):
             if row.get(field) is None and field in carried:
                 row[field] = carried[field]

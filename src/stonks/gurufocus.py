@@ -11,10 +11,12 @@ required.
 from __future__ import annotations
 
 import html as html_lib
+import logging
+import os
 import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from time import sleep
+from time import monotonic, sleep
 from typing import Any
 
 import httpx
@@ -41,7 +43,78 @@ BROWSER_USER_AGENT = (
     "(KHTML, like Gecko) Chrome/126.0 Safari/537.36"
 )
 REQUEST_TIMEOUT_SECONDS = 30.0
-RATE_LIMIT_BACKOFF_SECONDS = (1.0, 2.0, 4.0, 8.0)
+RATE_LIMIT_BACKOFF_SECONDS = (2.0, 4.0, 8.0)
+# A `Retry-After` header must never stall the sync thread for minutes.
+MAX_RATE_LIMIT_SLEEP_SECONDS = 30.0
+# Both public sources rate-limit bursts, so every request is spaced instead of
+# firing four per symbol back to back. Raise the gap if 429s persist.
+REQUEST_PACING_SECONDS = float(os.getenv("GURUFOCUS_REQUEST_PACING_SECONDS", "1.0"))
+
+logger = logging.getLogger("stonks.gurufocus")
+
+
+class RateLimitedError(RuntimeError):
+    """A public source kept answering 429 after every backoff attempt."""
+
+
+_last_request_at = 0.0
+
+
+def _pace() -> None:
+    """Sleep the rest of the pacing interval before the next request."""
+    global _last_request_at
+    if REQUEST_PACING_SECONDS > 0:
+        remaining = REQUEST_PACING_SECONDS - (monotonic() - _last_request_at)
+        if remaining > 0:
+            sleep(remaining)
+    _last_request_at = monotonic()
+
+
+def _retry_after_seconds(response: httpx.Response, fallback: float) -> float:
+    """Honor `Retry-After` when the source sends it, never below the backoff."""
+    raw = response.headers.get("Retry-After")
+    if raw is None:
+        return fallback
+    try:
+        return max(fallback, float(raw))
+    except ValueError:
+        return fallback
+
+
+def _get_page(url: str, *, headers: Mapping[str, str] | None = None) -> str:
+    """Read one page, paced and backing off on 429 until the budget runs out.
+
+    Any other failure returns an empty page: a symbol the source does not cover
+    must not abort the batch. An exhausted rate limit raises so the caller can
+    stop requesting instead of burning the rest of the batch on 429s.
+    """
+    for delay in (*RATE_LIMIT_BACKOFF_SECONDS, None):
+        _pace()
+        try:
+            if headers:
+                response = httpx.get(
+                    url, headers=headers, timeout=REQUEST_TIMEOUT_SECONDS
+                )
+            else:
+                response = httpx.get(url, timeout=REQUEST_TIMEOUT_SECONDS)
+            response.raise_for_status()
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code != 429:
+                return ""
+            if delay is None:
+                raise RateLimitedError(url) from exc
+            sleep(
+                min(
+                    _retry_after_seconds(exc.response, delay),
+                    MAX_RATE_LIMIT_SLEEP_SECONDS,
+                )
+            )
+        except httpx.HTTPError:
+            return ""
+        else:
+            return response.text
+    return ""
+
 
 _NUMBER = r"(-?[\d,]+(?:\.\d+)?)"
 _DCF_VALUE = re.compile(
@@ -81,6 +154,13 @@ _CHALLENGE_MARKERS = (
 )
 
 
+# Which accounting basis a fair value came from. GuruFocus publishes the
+# operating (ex-non-recurring-items) basis; ValueInvesting publishes the GAAP
+# trailings-twelve-months basis. They are never interchangeable.
+SOURCE_GURUFOCUS = "gurufocus"
+SOURCE_VALUEINVESTING = "valueinvesting"
+
+
 @dataclass(frozen=True)
 class GuruFocusValues:
     """Published figures for one symbol; None means the page did not provide it."""
@@ -88,6 +168,8 @@ class GuruFocusValues:
     dcf_fair_value: float | None = None
     lynch_fair_value: float | None = None
     eps_growth_10y_pct: float | None = None
+    dcf_source: str | None = SOURCE_GURUFOCUS
+    lynch_source: str | None = SOURCE_GURUFOCUS
 
 
 def _number(pattern: re.Pattern[str], html: str) -> float | None:
@@ -142,14 +224,22 @@ def values_to_row(row: Mapping[str, Any], values: GuruFocusValues) -> dict[str, 
     updated = dict(row)
     if values.dcf_fair_value is not None:
         updated["dcf_fair_value"] = values.dcf_fair_value
-        updated["guru_dcf_fair_value"] = values.dcf_fair_value
         updated["dcf_upside_pct"] = upside_pct(values.dcf_fair_value, row.get("price"))
+        if values.dcf_source:
+            updated["dcf_fair_value_source"] = values.dcf_source
+        # The guru_* columns are the operating-basis reference; a fallback value
+        # from another accounting basis must never be written into them.
+        if values.dcf_source == SOURCE_GURUFOCUS:
+            updated["guru_dcf_fair_value"] = values.dcf_fair_value
     if values.lynch_fair_value is not None:
         updated["lynch_fair_value"] = values.lynch_fair_value
-        updated["guru_lynch_fair_value"] = values.lynch_fair_value
         updated["lynch_upside_pct"] = upside_pct(
             values.lynch_fair_value, row.get("price")
         )
+        if values.lynch_source:
+            updated["lynch_fair_value_source"] = values.lynch_source
+        if values.lynch_source == SOURCE_GURUFOCUS:
+            updated["guru_lynch_fair_value"] = values.lynch_fair_value
     if values.eps_growth_10y_pct is not None:
         updated["eps_growth_10y_pct"] = values.eps_growth_10y_pct
     return updated
@@ -161,15 +251,14 @@ def load_fallback_pages(symbol: str) -> list[str]:
     for template in FALLBACK_URLS:
         url = template.format(symbol=symbol)
         try:
-            response = httpx.get(
-                url,
-                headers={"User-Agent": BROWSER_USER_AGENT},
-                timeout=REQUEST_TIMEOUT_SECONDS,
+            page = _get_page(url, headers={"User-Agent": BROWSER_USER_AGENT})
+        except RateLimitedError:
+            logger.warning(
+                "Fallback source rate limited on %s; leaving the rest unfetched", symbol
             )
-            response.raise_for_status()
-        except httpx.HTTPError:
-            continue
-        pages.append(response.text)
+            break
+        if page:
+            pages.append(page)
     return pages
 
 
@@ -179,34 +268,39 @@ def _is_rendered_challenge(text: str) -> bool:
 
 
 def _rendered_page(url: str) -> str:
-    """Read one page, retrying the reader's rate limit before giving up."""
-    for delay in (*RATE_LIMIT_BACKOFF_SECONDS, None):
-        try:
-            response = httpx.get(url, timeout=REQUEST_TIMEOUT_SECONDS)
-            response.raise_for_status()
-        except httpx.HTTPStatusError as exc:
-            if exc.response.status_code != 429 or delay is None:
-                return ""
-            sleep(delay)
-        except httpx.HTTPError:
-            return ""
-        else:
-            return response.text
-    return ""
+    """Read one reader page, retrying the reader's rate limit before giving up."""
+    return _get_page(url)
+
+
+def _read_symbol_pages(symbol: str) -> tuple[str, str]:
+    """Read both term pages for one symbol through the Jina reader proxy."""
+    rendered: list[str] = []
+    for template in (DCF_URL, LYNCH_URL):
+        url = READER_PREFIX + template.format(symbol=symbol) + READER_QUERY
+        page = _rendered_page(url)
+        if _is_rendered_challenge(page):
+            page = _rendered_page(url + READER_RETRY_QUERY)
+        rendered.append(page)
+    return rendered[0], rendered[1]
 
 
 def _load_pages_jina(symbols: Sequence[str]) -> dict[str, tuple[str, str]]:
-    """Read both term pages for every symbol through the Jina reader proxy."""
+    """Read both term pages for every symbol through the Jina reader proxy.
+
+    A rate-limited reader stops the batch: the symbols already read keep their
+    values, and the caller falls back to the public pages for the missing ones.
+    """
     pages: dict[str, tuple[str, str]] = {}
     for symbol in symbols:
-        rendered: list[str] = []
-        for template in (DCF_URL, LYNCH_URL):
-            url = READER_PREFIX + template.format(symbol=symbol) + READER_QUERY
-            page = _rendered_page(url)
-            if _is_rendered_challenge(page):
-                page = _rendered_page(url + READER_RETRY_QUERY)
-            rendered.append(page)
-        pages[symbol] = (rendered[0], rendered[1])
+        try:
+            pages[symbol] = _read_symbol_pages(symbol)
+        except RateLimitedError:
+            logger.warning(
+                "Reader rate limited after %s of %s symbols; stopping the batch",
+                len(pages),
+                len(symbols),
+            )
+            break
     return pages
 
 
@@ -229,26 +323,43 @@ def fetch_values(
     """
     pages = loader(list(symbols))
     values: dict[str, GuruFocusValues] = {}
+    fallback_blocked = False
     for symbol in symbols:
-        if symbol not in pages:
-            continue
-        primary = parse_values(*pages[symbol])
+        # A symbol missing from the reader batch is not skipped: the fallback
+        # pages can still supply its estimates.
+        primary = parse_values(*pages.get(symbol, ("", "")))
         dcf = primary.dcf_fair_value
         lynch = primary.lynch_fair_value
         growth = primary.eps_growth_10y_pct
-        if dcf is None or lynch is None or growth is None:
-            for page in fallback_loader(symbol):
+        dcf_source = SOURCE_GURUFOCUS
+        lynch_source = SOURCE_GURUFOCUS
+        # The fallback pages publish fair values only, never the 10-year
+        # growth input, so a missing growth rate alone must not fetch them.
+        if (dcf is None or lynch is None) and not fallback_blocked:
+            try:
+                fallback_pages = fallback_loader(symbol)
+            except RateLimitedError:
+                fallback_blocked = True
+                logger.warning(
+                    "Fallback rate limit reached; leaving the remaining symbols unfetched"
+                )
+                fallback_pages = []
+            for page in fallback_pages:
                 fallback = parse_fallback_values(page)
                 if dcf is None and "dcf_fair_value" in fallback:
                     dcf = fallback["dcf_fair_value"]
+                    dcf_source = SOURCE_VALUEINVESTING
                 if lynch is None and "lynch_fair_value" in fallback:
                     lynch = fallback["lynch_fair_value"]
-                if dcf is not None and lynch is not None and growth is not None:
+                    lynch_source = SOURCE_VALUEINVESTING
+                if dcf is not None and lynch is not None:
                     break
         values[symbol] = GuruFocusValues(
             dcf_fair_value=dcf,
             lynch_fair_value=lynch,
             eps_growth_10y_pct=growth,
+            dcf_source=dcf_source if dcf is not None else None,
+            lynch_source=lynch_source if lynch is not None else None,
         )
     return values
 

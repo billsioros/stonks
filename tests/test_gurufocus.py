@@ -31,6 +31,12 @@ LYNCH_HTML = """
 """
 
 
+@pytest.fixture(autouse=True)
+def _disable_request_pacing(monkeypatch) -> None:
+    """Keep the suite fast; pacing itself is covered by its own test."""
+    monkeypatch.setattr(gurufocus, "REQUEST_PACING_SECONDS", 0.0)
+
+
 def test_parse_values_reads_both_fair_values_and_ten_year_growth() -> None:
     values = gurufocus.parse_values(DCF_HTML, LYNCH_HTML)
 
@@ -270,7 +276,7 @@ def test_load_pages_retries_a_rate_limited_page(monkeypatch) -> None:
     pages = gurufocus.load_pages(["NVDA"])
 
     assert pages == {"NVDA": (DCF_HTML, LYNCH_HTML)}
-    assert sleeps == [1.0]
+    assert sleeps == [2.0]
     assert len(calls) == 3
 
 
@@ -355,3 +361,150 @@ def test_load_pages_retries_a_rendered_challenge_page(monkeypatch) -> None:
             "peter-lynch-fair-value/NVDA?ref=stonks&retry=1"
         ),
     ]
+
+
+def test_requests_are_paced_so_pages_are_not_read_in_a_burst(monkeypatch) -> None:
+    clock = [100.0]
+    sleeps: list[float] = []
+
+    def fake_monotonic() -> float:
+        return clock[0]
+
+    def fake_sleep(seconds: float) -> None:
+        sleeps.append(seconds)
+        clock[0] += seconds
+
+    class Response:
+        text = VI_DCF_HTML
+
+        def raise_for_status(self) -> None:
+            return None
+
+    monkeypatch.setattr(gurufocus, "REQUEST_PACING_SECONDS", 1.0)
+    monkeypatch.setattr(gurufocus, "monotonic", fake_monotonic)
+    monkeypatch.setattr(gurufocus, "sleep", fake_sleep)
+    monkeypatch.setattr(gurufocus, "_last_request_at", 0.0)
+    monkeypatch.setattr(gurufocus.httpx, "get", lambda url, **kwargs: Response())
+
+    gurufocus.load_fallback_pages("NVDA")
+
+    # The first request goes out immediately; the second waits the interval.
+    assert sleeps == [1.0]
+
+
+def test_load_pages_stops_the_batch_when_the_reader_is_rate_limited(
+    monkeypatch,
+) -> None:
+    sleeps: list[float] = []
+    calls: list[str] = []
+    monkeypatch.setattr(gurufocus, "sleep", sleeps.append)
+
+    class Response:
+        status_code = 429
+        text = ""
+
+        def raise_for_status(self) -> None:
+            raise httpx.HTTPStatusError(
+                "rate limited",
+                request=httpx.Request("GET", "https://r.jina.ai/"),
+                response=httpx.Response(429),
+            )
+
+    def fake_get(url: str, *, timeout: float) -> Response:
+        calls.append(url)
+        return Response()
+
+    monkeypatch.setattr(gurufocus.httpx, "get", fake_get)
+
+    pages = gurufocus.load_pages(["NVDA", "AAPL"])
+
+    # The whole backoff budget is spent once, then the batch gives up instead
+    # of sending every remaining symbol into the same 429 wall.
+    assert pages == {}
+    assert len(sleeps) == len(gurufocus.RATE_LIMIT_BACKOFF_SECONDS)
+    assert len(calls) == len(gurufocus.RATE_LIMIT_BACKOFF_SECONDS) + 1
+
+
+def test_fetch_values_falls_back_when_the_reader_returns_no_pages() -> None:
+    values = gurufocus.fetch_values(
+        ["NVDA"],
+        loader=lambda symbols: {},
+        fallback_loader=lambda symbol: [VI_DCF_HTML, VI_LYNCH_HTML],
+    )
+
+    assert values["NVDA"].dcf_fair_value == pytest.approx(197.53)
+    assert values["NVDA"].lynch_fair_value == pytest.approx(234.71)
+
+
+def test_fetch_values_stops_reading_fallbacks_after_a_rate_limit() -> None:
+    calls: list[str] = []
+
+    def fallback_loader(symbol: str) -> list[str]:
+        calls.append(symbol)
+        if symbol == "NVDA":
+            return [VI_DCF_HTML, VI_LYNCH_HTML]
+        raise gurufocus.RateLimitedError(symbol)
+
+    values = gurufocus.fetch_values(
+        ["NVDA", "AAPL", "MSFT"],
+        loader=lambda symbols: {},
+        fallback_loader=fallback_loader,
+    )
+
+    assert calls == ["NVDA", "AAPL"]
+    assert values["NVDA"].lynch_fair_value == pytest.approx(234.71)
+    assert values["AAPL"].lynch_fair_value is None
+
+
+def test_fetch_values_does_not_read_fallbacks_for_a_missing_growth_only() -> None:
+    calls: list[str] = []
+    dcf_without_growth = "Intrinsic Value: DCF (Earnings Based): $238.78"
+
+    values = gurufocus.fetch_values(
+        ["NVDA"],
+        loader=lambda symbols: {"NVDA": (dcf_without_growth, LYNCH_HTML)},
+        fallback_loader=lambda symbol: calls.append(symbol) or [],
+    )
+
+    assert values["NVDA"].dcf_fair_value == 238.78
+    assert values["NVDA"].eps_growth_10y_pct is None
+    # Fallback pages never publish the growth input, so they are not fetched.
+    assert calls == []
+
+
+def test_fallback_values_are_tagged_with_their_accounting_basis() -> None:
+    challenge = "Title: Just a moment..."
+
+    values = gurufocus.fetch_values(
+        ["NVDA"],
+        loader=lambda symbols: {"NVDA": (challenge, challenge)},
+        fallback_loader=lambda symbol: [VI_DCF_HTML, VI_LYNCH_HTML],
+    )
+
+    assert values["NVDA"].dcf_source == gurufocus.SOURCE_VALUEINVESTING
+    assert values["NVDA"].lynch_source == gurufocus.SOURCE_VALUEINVESTING
+
+
+def test_values_to_row_never_writes_a_fallback_into_the_guru_reference() -> None:
+    row = {
+        "symbol": "NVDA",
+        "price": 150.0,
+        "guru_lynch_fair_value": 158.98,
+    }
+    values = GuruFocusValues(
+        197.53,
+        234.71,
+        None,
+        dcf_source=gurufocus.SOURCE_VALUEINVESTING,
+        lynch_source=gurufocus.SOURCE_VALUEINVESTING,
+    )
+
+    updated = gurufocus.values_to_row(row, values)
+
+    # The displayed value is the fresh fallback estimate, labelled as such...
+    assert updated["lynch_fair_value"] == 234.71
+    assert updated["lynch_fair_value_source"] == "valueinvesting"
+    assert updated["dcf_fair_value_source"] == "valueinvesting"
+    # ...and the operating-basis reference is left untouched.
+    assert updated["guru_lynch_fair_value"] == 158.98
+    assert "guru_dcf_fair_value" not in updated
