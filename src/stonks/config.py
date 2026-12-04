@@ -51,7 +51,7 @@ COLUMN_DISPLAY_NAMES: dict[str, str] = {
     "roa_pct": "ROA %",
     "roe_pct": "ROE %",
     "roic_pct": "ROIC %",
-    "current_ratio": "Current Ratio",
+    "current_ratio": "Short-Term Liquidity",
     "debt_to_equity": "D/E",
     "fcf_margin_pct": "FCF Margin %",
     "revenue_growth_5y_pct": "Rev Growth 5Y %",
@@ -84,7 +84,7 @@ COLUMN_DISPLAY_NAMES: dict[str, str] = {
     "shares_insiders_pct": "Shares Insiders (Ratio)",
     "shares_insiders_percent": "Insider Ownership %",
     "cyclical_peak_risk": "Cyclical Peak Risk",
-    "valuation_triangulation": "Model Agreement",
+    "valuation_triangulation": "Valuation Agreement",
     "valuation_upside_capped_pct": "Avg Upside %",
     "industry": "Industry",
     "short_pct": "Short % Shares",
@@ -121,7 +121,9 @@ COLUMN_HELP: dict[str, str] = {
     "roe_pct": "Net income divided by shareholders' equity, in percent.",
     "roic_pct": "Operating profit after tax divided by invested capital, in percent.",
     "current_ratio": (
-        "Current assets ÷ current liabilities; below 1 means short-term bills "
+        "The current ratio: current assets ÷ current liabilities, i.e. how many "
+        "times short-term bills are covered by short-term assets. 🟢 1.5+ "
+        "comfortable, 🟡 1.0–1.5 adequate, 🔴 below 1.0 means short-term bills "
         "exceed short-term assets."
     ),
     "debt_to_equity": "Total debt divided by shareholders' equity.",
@@ -157,9 +159,12 @@ COLUMN_HELP: dict[str, str] = {
     "shares_insiders_percent": "Insiders' stake as a percentage, where 5.0 means 5%.",
     "cyclical_peak_risk": "1 when a cyclical stock screens cheap on peak earnings.",
     "valuation_triangulation": (
-        "Verdict on how many valuation signals agree: Strong Consensus, Moderate "
-        "Value, Model Divergence / Outlier, Cyclical Distorted, or Unrated / "
-        "Insufficient Data."
+        "How many of four valuation signals agree — DCF, Lynch, analyst price "
+        "target and PEG. Upside counts as bullish above +15%; PEG counts as "
+        "bullish between 0 and 1.5. 🟢 Strong Consensus 3+, 🟡 Moderate Value 2, "
+        "🔴 Divergence / Outlier 0–1 signals or one model over +150% with no "
+        "support, 🟣 Cyclical Distorted (peak-cycle earnings), ⚪ Insufficient "
+        "Data (fewer than two models report a value)."
     ),
     "valuation_upside_capped_pct": (
         "Average model upside per stock, capped at 150% so one outlier cannot "
@@ -169,7 +174,12 @@ COLUMN_HELP: dict[str, str] = {
     "short_pct": "Shares sold short as a percentage of the float.",
     "rating": "Analyst consensus rating.",
     "pt_upside_pct": "Median analyst price target versus today's price, in percent.",
-    "dcf_fair_value": "Vendor discounted-cash-flow value per share.",
+    "dcf_fair_value": (
+        "Discounted-cash-flow value per share. The local model needs 10-year EPS "
+        "growth, which the screener does not provide, so this is filled from "
+        "GuruFocus / ValueInvesting for the enriched top-of-screen symbols; "
+        "blank means no source published a value for that stock."
+    ),
     "dcf_upside_pct": "DCF fair value versus today's price, in percent.",
     "lynch_fair_value": "Growth-adjusted fair value per share, in the Lynch style.",
     "lynch_upside_pct": "Lynch fair value versus today's price, in percent.",

@@ -817,10 +817,35 @@ def _fmt_upside(val: float | None) -> str:
 
 
 def _fmt_current_ratio(val: float | None) -> str:
-    """Render the current ratio, marking liquidity below 1."""
+    """Render the current ratio in liquidity bands: tight, adequate, comfortable."""
     if _is_missing(val) or val is None:
         return "—"
-    return f"🔴 {val:.2f}" if val < 1.0 else f"{val:.2f}"
+    if val < 1.0:
+        return f"🔴 {val:.2f}"
+    if val < 1.5:
+        return f"🟡 {val:.2f}"
+    return f"🟢 {val:.2f}"
+
+
+# The stored verdicts stay plain text (the advisor prompt and buy tiers match on
+# them); the badge is only a display prefix.
+_MODEL_AGREEMENT_BADGES: dict[str, str] = {
+    "strong consensus": "🟢 Strong Consensus",
+    "moderate value": "🟡 Moderate Value",
+    "model divergence / outlier": "🔴 Divergence / Outlier",
+    "cyclical distorted": "🟣 Cyclical Distorted",
+    "unrated / insufficient data": "⚪ Insufficient Data",
+}
+
+
+def _fmt_model_agreement(val: object) -> str:
+    """Render the model-agreement verdict with a badge matching its strength."""
+    if _is_missing(val):
+        return "—"
+    text = str(val).strip()
+    if not text:
+        return "—"
+    return _MODEL_AGREEMENT_BADGES.get(text.lower(), text)
 
 
 def _fmt_market_cap(val: float | None) -> str:
@@ -916,8 +941,10 @@ def _format_display_frame(frame: pd.DataFrame) -> pd.DataFrame:
             display[col] = display[col].apply(_fmt_market_cap)
         elif col in ("PT Upside", "DCF Upside %", "Lynch Upside %", "Avg Upside %"):
             display[col] = display[col].apply(_fmt_upside)
-        elif col == "Current Ratio":
+        elif col == "Short-Term Liquidity":
             display[col] = display[col].apply(_fmt_current_ratio)
+        elif col == "Valuation Agreement":
+            display[col] = display[col].apply(_fmt_model_agreement)
         elif col == "Portfolio Correlation":
             display[col] = display[col].apply(_fmt_correlation)
         elif "%" in col or "Upside" in col or "Short" in col:
@@ -1379,14 +1406,19 @@ def render_top_filters() -> dict[str, Any]:
     return filters  # type: ignore[no-any-return]
 
 
-def _column_guide_markdown(columns: Sequence[str]) -> str:
-    """A one-line-per-column glossary for the columns currently on screen."""
-    rows = [
-        f"- **{COLUMN_DISPLAY_NAMES.get(column, column)}** — {COLUMN_HELP[column]}"
-        for column in columns
-        if column in COLUMN_HELP
-    ]
-    return "\n".join(rows)
+def _column_help_config(
+    display_columns: Sequence[str],
+) -> dict[str, Any]:
+    """Header tooltips for the on-screen columns, from the shared glossary."""
+    help_by_label = {
+        COLUMN_DISPLAY_NAMES.get(column, column): text
+        for column, text in COLUMN_HELP.items()
+    }
+    return {
+        label: st.column_config.Column(label, help=help_by_label[label])
+        for label in display_columns
+        if label in help_by_label
+    }
 
 
 def _sync_time_text(raw: str | None) -> str:
@@ -1607,6 +1639,7 @@ def render_screener_table() -> None:
         width="stretch",
         hide_index=True,
         height=_screener_table_height(row_count),
+        column_config=_column_help_config(list(display_df.columns)),
         on_select="rerun",
         selection_mode="single-row",
         key=(
@@ -1666,11 +1699,6 @@ def render_screener_table() -> None:
         mime="text/csv",
         key="download_csv",
     )
-
-    guide = _column_guide_markdown(visible_cols)
-    if guide:
-        with st.expander("📖 What the columns mean"):
-            st.markdown(guide)
 
 
 def _watchlist_stock(store: SQLiteStore, ticker: str) -> dict[str, Any] | None:
