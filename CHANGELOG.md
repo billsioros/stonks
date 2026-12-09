@@ -2,6 +2,14 @@
 
 <!-- version list -->
 
+## v2.16.1 (2026-12-09)
+
+### Bug Fixes
+
+- Make provider sync controls usable and scoped
+  ([`59e621a`](https://github.com/billsioros/stonks/commit/59e621a91db544d02f0cf432482654a61036a0b2))
+
+
 ## v2.16.0 (2026-12-04)
 
 ### Features
