@@ -9,7 +9,7 @@ import pytest
 import streamlit as st
 from streamlit.testing.v1 import AppTest
 
-from stonks import app
+from stonks import app, worker
 from stonks.store import SQLiteStore
 
 
@@ -124,7 +124,7 @@ def test_masthead_shows_one_badge_per_provider(tmp_path: Path, monkeypatch) -> N
     assert not at.exception
     html = " ".join(str(md.value) for md in at.markdown)
     assert "StockAnalysis" in html
-    assert "Fair Values (GuruFocus, ValueInvesting)" in html
+    assert "Fair Values" in html
     assert "HedgeFollow" in html
 
 
@@ -139,6 +139,73 @@ def test_masthead_shows_only_the_provider_badges(tmp_path: Path, monkeypatch) ->
     # The superseded aggregate badges are gone; each provider is listed instead.
     assert "Live Sync" not in html
     assert "Checks pending" not in html
+
+
+def test_masthead_offers_a_sync_button_per_provider(
+    tmp_path: Path, monkeypatch
+) -> None:
+    at = _app(tmp_path, monkeypatch)
+    assert not at.exception
+    assert {"sync_stockanalysis", "sync_gurufocus", "sync_hedgefollow"} <= {
+        button.key for button in at.button
+    }
+
+
+def test_fair_values_sync_button_refetches_and_turns_the_badge_green(
+    tmp_path: Path, monkeypatch
+) -> None:
+    at = _app(tmp_path, monkeypatch)
+    captured: dict[str, object] = {}
+
+    def _refresh(store, **kwargs):
+        captured.update(kwargs)
+        store.save_metadata("last_gurufocus_success_at", str(time.time()))
+        store.save_metadata("last_gurufocus_error", "")
+        return 1
+
+    monkeypatch.setattr(worker, "enrich_gurufocus_values", _refresh)
+
+    at.button(key="sync_gurufocus").click().run()
+
+    assert not at.exception
+    # The manual refresh is always scoped to the symbols currently on screen.
+    assert "symbols" in captured
+    html = " ".join(str(md.value) for md in at.markdown)
+    assert 'class="sk-badge sk-badge-ok"' in html
+
+
+def test_visible_symbols_follow_the_current_screener_page(
+    tmp_path: Path, monkeypatch
+) -> None:
+    store = SQLiteStore(db_path=tmp_path / "visible.db")
+    for symbol in ("AAA", "BBB"):
+        store.save_stock(symbol, {"price": 100.0})
+    monkeypatch.setattr(
+        app.st,
+        "session_state",
+        {
+            "page": "screener",
+            "active_filters": {},
+            "search_query": "",
+            "current_page": 1,
+            "page_size": 25,
+        },
+    )
+
+    assert app._visible_symbols(store) == ["AAA", "BBB"]
+
+
+def test_visible_symbols_follow_the_open_detail_page(
+    tmp_path: Path, monkeypatch
+) -> None:
+    store = SQLiteStore(db_path=tmp_path / "visible-detail.db")
+    monkeypatch.setattr(
+        app.st,
+        "session_state",
+        {"page": "detail", "detail_symbol": "ZZZ"},
+    )
+
+    assert app._visible_symbols(store) == ["ZZZ"]
 
 
 def test_masthead_badges_reflect_a_provider_failure(

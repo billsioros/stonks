@@ -16,7 +16,7 @@ from typing import Any
 import pandas as pd  # type: ignore[import-untyped]
 import streamlit as st
 
-from stonks import report, report_view, sanity
+from stonks import report, report_view, sanity, worker
 from stonks.advisor import render_advisor_tab
 from stonks.backtest_view import (
     _RESULT_KEY,
@@ -194,6 +194,49 @@ h2 { border-bottom: 1px solid var(--border-color); padding-bottom: 8px; }
 .sk-badge-ok { color: #22c55e; }
 .sk-badge-fail { color: #ef4444; }
 .sk-badge-unknown { color: #94a3b8; }
+
+/* Each provider badge carries its own refresh control. */
+.st-key-sk-head {
+    padding: 0 0 1.5rem;
+    margin-bottom: 1.8rem;
+    border-bottom: 1px solid var(--border-color);
+}
+
+.st-key-sk-badges {
+    margin-top: 0.4rem;
+}
+
+.st-key-sk-badges [class*="st-key-provider-badge-"] {
+    align-items: center;
+}
+
+.st-key-sk-badges [class*="st-key-provider-badge-"] [data-testid="stMarkdownContainer"] {
+    display: inline-flex;
+}
+
+.st-key-sk-badges [data-testid="stMarkdownContainer"] p {
+    margin: 0;
+    line-height: 1;
+}
+
+.st-key-sk-badges [class*="st-key-provider-badge-"] button {
+    min-height: 1.7rem;
+    height: auto;
+    padding: 0 0.5rem;
+    border-radius: 999px;
+    font-size: 0.9rem;
+    line-height: 1;
+    margin: 0;
+}
+
+.st-key-sk-badges [class*="st-key-provider-badge-"] button p {
+    font-size: 0.9rem;
+    line-height: 1;
+}
+
+.st-key-sk-head .sk-pipeline {
+    text-align: right;
+}
 
 .sk-pipeline {
     margin-top: 0.4rem;
@@ -1144,6 +1187,30 @@ def _pipeline_summary(sync_info: dict[str, Any]) -> str:
     return " · ".join(parts)
 
 
+def _visible_symbols(store: SQLiteStore) -> list[str]:
+    """The symbols on screen right now: a detail ticker or the current page."""
+    if st.session_state.get("page") == "detail":
+        symbol = st.session_state.get("detail_symbol")
+        return [str(symbol)] if symbol else []
+    rows, _, _ = store.get_stocks(
+        filters=st.session_state.get("active_filters") or {},
+        search_query=st.session_state.get("search_query") or "",
+        page=int(st.session_state.get("current_page") or 1),
+        page_size=int(st.session_state.get("page_size") or DEFAULT_PAGE_SIZE),
+    )
+    return [str(row["symbol"]) for row in rows if row.get("symbol")]
+
+
+def _manual_refresh(store: SQLiteStore, key: str) -> None:
+    """Refresh one provider now and record its health for the badge."""
+    if key == "gurufocus":
+        worker.enrich_gurufocus_values(store, symbols=_visible_symbols(store))
+    else:
+        # StockAnalysis and HedgeFollow expose whole-market feeds only, so their
+        # manual refresh is the same full sync the background worker runs.
+        worker.job()
+
+
 def render_header(store: SQLiteStore) -> None:
     """Render the masthead: brand on the left, evidence-backed badges on the right."""
     sync_info = store.get_last_sync_info()
@@ -1160,41 +1227,75 @@ def render_header(store: SQLiteStore) -> None:
         "last_hedgefollow_error",
     ):
         sync_info[key] = store.get_metadata(key)
-    badges = (
-        provider_state(sync_info, label="StockAnalysis", key="stockanalysis"),
-        provider_state(
-            sync_info,
-            label="Fair Values (GuruFocus, ValueInvesting)",
-            key="gurufocus",
+    provider_badges = (
+        (
+            "stockanalysis",
+            provider_state(sync_info, label="StockAnalysis", key="stockanalysis"),
         ),
-        provider_state(sync_info, label="HedgeFollow", key="hedgefollow"),
-    )
-    pills = "".join(
-        f'<span class="sk-badge sk-badge-{badge.level}" title="{_escape(badge.detail)}">'
-        f"{_escape(badge.label)}</span>"
-        for badge in badges
+        (
+            "gurufocus",
+            provider_state(sync_info, label="Fair Values", key="gurufocus"),
+        ),
+        (
+            "hedgefollow",
+            provider_state(sync_info, label="HedgeFollow", key="hedgefollow"),
+        ),
     )
     summary = _pipeline_summary(sync_info)
-    pipeline = f'<div class="sk-pipeline">{_escape(summary)}</div>' if summary else ""
-    st.markdown(
-        f"""
-    <div class="sk-head">
-        <div class="sk-brand">
-            <svg class="sk-mark" viewBox="0 0 56 56" fill="none" aria-hidden="true">
-                <path d="M8 48V8M8 48h40" stroke="#6366f1" stroke-width="3.5" stroke-linecap="round"/>
-                <path d="M16 37l9-9 7 6 12-13" stroke="#6366f1" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/>
-                <circle cx="44" cy="21" r="4" fill="#6366f1"/>
-            </svg>
-            <h1>Stonks</h1>
-        </div>
-        <div class="sk-meta">
-            <div class="sk-badges">{pills}</div>
-            {pipeline}
-        </div>
+    with st.container(key="sk-head"):
+        brand_col, meta_col = st.columns([3, 2], vertical_alignment="center")
+        with brand_col:
+            st.markdown(
+                """
+    <div class="sk-brand">
+        <svg class="sk-mark" viewBox="0 0 56 56" fill="none" aria-hidden="true">
+            <path d="M8 48V8M8 48h40" stroke="#6366f1" stroke-width="3.5" stroke-linecap="round"/>
+            <path d="M16 37l9-9 7 6 12-13" stroke="#6366f1" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/>
+            <circle cx="44" cy="21" r="4" fill="#6366f1"/>
+        </svg>
+        <h1>Stonks</h1>
     </div>
     """,
-        unsafe_allow_html=True,
-    )
+                unsafe_allow_html=True,
+            )
+        with meta_col:
+            with st.container(
+                key="sk-badges",
+                horizontal=True,
+                horizontal_alignment="right",
+                vertical_alignment="center",
+            ):
+                for key, badge in provider_badges:
+                    with st.container(
+                        key=f"provider-badge-{key}",
+                        horizontal=True,
+                        vertical_alignment="center",
+                        width="content",
+                    ):
+                        st.markdown(
+                            f'<span class="sk-badge sk-badge-{badge.level}" '
+                            f'title="{_escape(badge.detail)}">'
+                            f"{_escape(badge.label)}</span>",
+                            unsafe_allow_html=True,
+                        )
+                        if st.button(
+                            "⟳",
+                            key=f"sync_{key}",
+                            help=(
+                                "Refresh fair values for the visible symbols"
+                                if key == "gurufocus"
+                                else f"Refresh {badge.label} now"
+                            ),
+                            type="secondary",
+                        ):
+                            with st.spinner(f"Refreshing {badge.label}…"):
+                                _manual_refresh(store, key)
+                            st.rerun()
+            if summary:
+                st.markdown(
+                    f'<div class="sk-pipeline">{_escape(summary)}</div>',
+                    unsafe_allow_html=True,
+                )
     st.markdown(
         '<p class="custom-subtitle">Analyze stocks, trends, and opportunities.</p>',
         unsafe_allow_html=True,

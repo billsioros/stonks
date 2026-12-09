@@ -49,6 +49,38 @@ def test_enrichment_records_provider_checks_without_changing_internal_values(
     assert by_symbol["BBB"]["dcf_fair_value"] == 1.0
 
 
+def test_enrichment_can_target_only_the_visible_symbols(
+    tmp_path: Any, screen: None
+) -> None:
+    store = SQLiteStore(db_path=tmp_path / "visible.db")
+    for symbol in ("AAA", "BBB", "CCC"):
+        store.save_stock(symbol, {"price": 100.0})
+    seen: list[str] = []
+
+    def fetch(symbols: list[str]) -> dict[str, GuruFocusValues]:
+        seen.extend(symbols)
+        return {"CCC": GuruFocusValues(dcf_fair_value=110.0)}
+
+    updated = worker.enrich_gurufocus_values(store, symbols=["CCC"], fetch=fetch)
+
+    assert seen == ["CCC"]
+    assert updated == 1
+    assert store.get_provider_checks("CCC")
+    assert store.get_provider_checks("AAA") == []
+
+
+def test_enrichment_with_no_visible_symbols_skips_the_fetch(
+    tmp_path: Any, screen: None
+) -> None:
+    store = SQLiteStore(db_path=tmp_path / "empty-visible.db")
+    store.save_stock("AAA", {"price": 100.0})
+
+    def boom(symbols: list[str]) -> dict[str, GuruFocusValues]:
+        raise AssertionError("no fetch expected")
+
+    assert worker.enrich_gurufocus_values(store, symbols=[], fetch=boom) == 0
+
+
 def test_enrichment_survives_a_failed_fetch(tmp_path: Any, screen: None) -> None:
     store = SQLiteStore(db_path=tmp_path / "guru-worker-fail.db")
     store.save_stock("AAA", {"price": 100.0, "dcf_fair_value": 42.0})

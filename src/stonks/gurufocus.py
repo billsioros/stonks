@@ -22,9 +22,9 @@ from typing import Any
 import httpx
 
 try:
-    import cloudscraper
+    import cloudscraper  # type: ignore[import-not-found, unused-ignore]
 except ImportError:  # pragma: no cover - optional before dependency sync
-    cloudscraper = None  # type: ignore[assignment]
+    cloudscraper = None  # type: ignore[assignment, unused-ignore]
 
 
 DCF_URL = "https://www.gurufocus.com/term/intrinsic-value-dcf-earnings-based/{symbol}"
@@ -53,6 +53,14 @@ MAX_RATE_LIMIT_SLEEP_SECONDS = 30.0
 # Both public sources rate-limit bursts, so every request is spaced instead of
 # firing four per symbol back to back. Raise the gap if 429s persist.
 REQUEST_PACING_SECONDS = float(os.getenv("GURUFOCUS_REQUEST_PACING_SECONDS", "1.0"))
+# The direct Cloudflare-bypass scraper can hang indefinitely while solving a
+# challenge, which blocks a manual refresh. Keep it off unless explicitly
+# enabled; the public reader and fallback pages are bounded.
+USE_DIRECT_SCRAPER = os.getenv("GURUFOCUS_DIRECT_SCRAPER", "0").strip().lower() in {
+    "1",
+    "true",
+    "yes",
+}
 
 logger = logging.getLogger("stonks.gurufocus")
 _cloudscraper_session: Any = None
@@ -272,7 +280,7 @@ def _load_pages_jina(symbols: Sequence[str]) -> dict[str, tuple[str, str]]:
     pages: dict[str, tuple[str, str]] = {}
     for symbol in symbols:
         try:
-            pages[symbol] = _read_symbol_pages(symbol)
+            pair = _read_symbol_pages(symbol)
         except RateLimitedError:
             logger.warning(
                 "Reader rate limited after %s of %s symbols; stopping the batch",
@@ -280,12 +288,23 @@ def _load_pages_jina(symbols: Sequence[str]) -> dict[str, tuple[str, str]]:
                 len(symbols),
             )
             break
+        if not any(pair):
+            # An empty pair means the reader refused every request (for example
+            # its anonymous-access block). Stop asking and let the fallback
+            # pages supply the values for this and the remaining symbols.
+            logger.info(
+                "Reader unavailable at %s of %s symbols; using fallback pages",
+                len(pages),
+                len(symbols),
+            )
+            break
+        pages[symbol] = pair
     return pages
 
 
 def load_pages(symbols: Sequence[str]) -> dict[str, tuple[str, str]]:
     """Try direct pages in one reused scraper session, then use the Jina reader."""
-    direct = _load_pages_cloudscraper(symbols)
+    direct = _load_pages_cloudscraper(symbols) if USE_DIRECT_SCRAPER else {}
     missing = [symbol for symbol in symbols if symbol not in direct]
     if not missing:
         return direct

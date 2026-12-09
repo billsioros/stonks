@@ -196,13 +196,27 @@ def _release_pending_news(
 def enrich_gurufocus_values(
     store: SQLiteStore,
     *,
+    symbols: Sequence[str] | None = None,
     fetch: GuruFetch = gurufocus.fetch_values,
     max_symbols: int = GURUFOCUS_MAX_SYMBOLS,
 ) -> int:
-    """Record public valuation pages as provider checks only."""
-    rows, _, _ = store.get_stocks(
-        filters=default_screen()["filters"], page_size=max_symbols
-    )
+    """Record public valuation pages as provider checks only.
+
+    The background sync enriches the bounded default screen. A manual refresh
+    passes the exact symbols the user can see so it does not touch the wider
+    universe.
+    """
+    if symbols is None:
+        rows, _, _ = store.get_stocks(
+            filters=default_screen()["filters"], page_size=max_symbols
+        )
+    else:
+        wanted = list(dict.fromkeys(symbol for symbol in symbols if symbol))
+        if not wanted:
+            return 0
+        rows, _, _ = store.get_stocks(
+            filters={"symbol": {"values": wanted}}, page_size=len(wanted)
+        )
     by_symbol = {
         row["symbol"]: row for row in rows if row.get("symbol") and is_stock_row(row)
     }
