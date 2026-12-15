@@ -91,11 +91,14 @@ company news catalysts. Ignore routine noise unless it changes the picture.
 
 Format as markdown:
 ## Briefing
-2-5 short bullets, most important first.
+2-5 short bullets, most important first. Group by symbol and consolidate \
+overlapping/duplicate alerts into one bullet per symbol; do not repeat the \
+same ticker in multiple bullets.
 ## What to watch
-Bullets: `TICKER` - why it matters and the possible price impact.
+One bullet per symbol mentioned: `TICKER` - consolidated catalysts and \
+possible price impact.
 ## Noise / low impact
-Bullets, or `None`.
+One bullet per symbol, or `None`. Consolidate duplicates.
 
 Be scannable and factual. No filler, no disclaimers, no buy/sell instructions.
 """
@@ -583,31 +586,44 @@ def notifications_report_prompt(alerts: Sequence[Mapping[str, Any]]) -> str:
     """Build a copy-paste prompt that briefs all unread notifications.
 
     Every supplied alert is included so the external chatbot sees the full
-    unread context and can decide what is important.
+    unread context and can decide what is important. Alerts are grouped by
+    symbol so the prompt does not repeat ticker references redundantly.
     """
-    rows = []
-    for alert in alerts:
-        created = alert.get("created_at")
-        when = "-"
-        if isinstance(created, (int, float)):
-            from datetime import datetime
+    from datetime import datetime
 
-            when = datetime.fromtimestamp(float(created)).strftime("%Y-%m-%d %H:%M")
-        rows.append(
-            (
-                str(alert.get("symbol") or "-"),
-                str(alert.get("severity") or "-"),
-                str(alert.get("kind") or "-"),
-                str(alert.get("title") or "-").replace("|", "\\|").replace("\n", " "),
-                str(alert.get("detail") or "-").replace("|", "\\|").replace("\n", " "),
-                when,
+    grouped: dict[str, list[Mapping[str, Any]]] = {}
+    for alert in alerts:
+        symbol = str(alert.get("symbol") or "-")
+        grouped.setdefault(symbol, []).append(alert)
+
+    sections: list[str] = []
+    for symbol, items in grouped.items():
+        rows = []
+        for alert in items:
+            created = alert.get("created_at")
+            when = "-"
+            if isinstance(created, (int, float)):
+                when = datetime.fromtimestamp(float(created)).strftime("%Y-%m-%d %H:%M")
+            rows.append(
+                (
+                    str(alert.get("severity") or "-"),
+                    str(alert.get("kind") or "-"),
+                    str(alert.get("title") or "-")
+                    .replace("|", "\\|")
+                    .replace("\n", " "),
+                    str(alert.get("detail") or "-")
+                    .replace("|", "\\|")
+                    .replace("\n", " "),
+                    when,
+                )
             )
-        )
-    table = _md_table(["Symbol", "Severity", "Kind", "Title", "Detail", "When"], rows)
+        table = _md_table(["Severity", "Kind", "Title", "Detail", "When"], rows)
+        sections.append(f"### {symbol} ({len(items)} alerts)\n{table}")
+
     return (
         NOTIFICATIONS_REPORT_PROMPT
-        + f"\nUnread notifications ({len(alerts)}):\n"
-        + table
+        + f"\nUnread notifications ({len(alerts)}) grouped by symbol ({len(grouped)} symbols):\n\n"
+        + "\n\n".join(sections)
     )
 
 

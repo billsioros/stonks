@@ -149,14 +149,13 @@ def test_notifications_prompt_includes_all_unread_alerts() -> None:
     prompt = report.notifications_report_prompt(alerts)
     assert "news-style briefing" in prompt.lower()
     assert "Unread notifications (2)" in prompt
-    assert (
-        "| AAA | warn | news | AAA earnings miss | Revenue below estimate |" in prompt
-    )
-    assert (
-        "| BBB | good | buy_opportunity | Near 52-week low | 5% above low |" in prompt
-    )
+    assert "grouped by symbol (2 symbols)" in prompt
+    assert "### AAA (1 alerts)" in prompt
+    assert "### BBB (1 alerts)" in prompt
+    assert "| warn | news | AAA earnings miss | Revenue below estimate |" in prompt
+    assert "| good | buy_opportunity | Near 52-week low | 5% above low |" in prompt
     assert "move price" in prompt.lower()
-    assert "## What to watch" in prompt
+    assert "One bullet per symbol" in prompt
 
 
 def test_prompt_carries_every_screener_column() -> None:
