@@ -2,6 +2,25 @@
 
 <!-- version list -->
 
+## v2.17.0 (2026-12-15)
+
+### Bug Fixes
+
+- Add TLDR section to notifications briefing prompt
+  ([`568a4f3`](https://github.com/billsioros/stonks/commit/568a4f363d6b72b673ae9663435644703157977d))
+
+- Group notification briefing prompt by symbol
+  ([`4c967fc`](https://github.com/billsioros/stonks/commit/4c967fc935a7d3d2f3048329b93ec91056fab1ba))
+
+- Show AI briefing prompt at top of notifications
+  ([`b696916`](https://github.com/billsioros/stonks/commit/b696916ba948fb292cea3597b5c9aadbebb56339))
+
+### Features
+
+- Add copyable AI briefing prompt for unread notifications
+  ([`dcb6a29`](https://github.com/billsioros/stonks/commit/dcb6a29be7233b08042fbd05b51693f53b2dddea))
+
+
 ## v2.16.1 (2026-12-09)
 
 ### Bug Fixes
