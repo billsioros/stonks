@@ -2411,6 +2411,14 @@ def render_notifications(store: SQLiteStore) -> None:
             f"across {count} ticker{'s' if count != 1 else ''}",
             icon="🔔",
         )
+        report_view.render_llm_report(
+            scope_key="notifications-llm-report",
+            heading="🧠 AI briefing prompt",
+            prompt=report.notifications_report_prompt(alerts),
+            caption=lambda model: (
+                f"Model: {model} — all {len(alerts)} unread notifications are included."
+            ),
+        )
 
         severity_icons = {"good": "🟢", "warn": "🟠", "info": "🔵"}
         for symbol, group in _notification_groups(

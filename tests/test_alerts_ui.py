@@ -110,3 +110,33 @@ def test_watchlist_table_marks_symbols_with_alerts(tmp_path: Path, monkeypatch) 
     assert marked, "the watchlist frame should carry an Alerts column"
     row = marked[0].loc[marked[0]["Symbol"] == TEST_SYMBOL]
     assert row["Alerts"].tolist() == ["1"]
+
+
+def test_notifications_panel_exposes_copy_prompt_with_all_unread(
+    tmp_path: Path, monkeypatch
+) -> None:
+    db_path = tmp_path / "stonks.db"
+    store = SQLiteStore(db_path=db_path)
+    store.add_to_watchlist(TEST_SYMBOL)
+    _seed_alert(store)
+    store.add_alert(
+        "OTHR",
+        "news",
+        "warn",
+        "OTHR earnings warning",
+        "Guidance cut",
+        "OTHR:news:ui-test",
+    )
+
+    at = _app(db_path, monkeypatch)
+
+    assert not at.exception
+    expanders = [e for e in at.expander if "Notifications" in str(e.label)]
+    assert expanders
+    notifications = expanders[0]
+    briefing = [
+        e for e in notifications.expander if "AI briefing prompt" in str(e.label)
+    ]
+    assert briefing
+    # Expander children are not fully materialized in collapsed AppTest trees;
+    # the presence of the prompt expander is the stable UI contract here.

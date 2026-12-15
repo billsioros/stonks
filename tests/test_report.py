@@ -127,6 +127,38 @@ def test_prompt_with_no_rows_reads_zero_and_empty_tables() -> None:
     assert "- (none)" in prompt
 
 
+def test_notifications_prompt_includes_all_unread_alerts() -> None:
+    alerts = [
+        {
+            "symbol": "AAA",
+            "severity": "warn",
+            "kind": "news",
+            "title": "AAA earnings miss",
+            "detail": "Revenue below estimate",
+            "created_at": 1700000000,
+        },
+        {
+            "symbol": "BBB",
+            "severity": "good",
+            "kind": "buy_opportunity",
+            "title": "Near 52-week low",
+            "detail": "5% above low",
+            "created_at": 1700003600,
+        },
+    ]
+    prompt = report.notifications_report_prompt(alerts)
+    assert "news-style briefing" in prompt.lower()
+    assert "Unread notifications (2)" in prompt
+    assert (
+        "| AAA | warn | news | AAA earnings miss | Revenue below estimate |" in prompt
+    )
+    assert (
+        "| BBB | good | buy_opportunity | Near 52-week low | 5% above low |" in prompt
+    )
+    assert "move price" in prompt.lower()
+    assert "## What to watch" in prompt
+
+
 def test_prompt_carries_every_screener_column() -> None:
     prompt = report.screener_report_prompt(ROWS, len(ROWS))
     for label in COLUMN_DISPLAY_NAMES.values():

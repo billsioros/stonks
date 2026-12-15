@@ -43,6 +43,7 @@ __all__ = [
     "buy_tier",
     "dossier_block",
     "explain_error",
+    "notifications_report_prompt",
     "parse_advisor_reply",
     "request_report",
     "screener_report_prompt",
@@ -74,6 +75,30 @@ SYSTEM_INSTRUCTION: str = (
     f"{GAP_DISCLAIMER} "
     "This is research support, not financial advice."
 )
+
+
+NOTIFICATIONS_REPORT_PROMPT = """\
+You are a markets briefing assistant. Write a concise news-style briefing from \
+the unread notifications below.
+
+Use only the notifications provided. All unread notifications are included; \
+decide which ones matter, but do not invent facts or news.
+
+Focus on information that could move price: earnings/guidance, analyst rating \
+or target changes, valuation/fair-value shifts, unusual price moves, 52-week \
+high/low signals, short-interest changes, insider/ownership changes, and \
+company news catalysts. Ignore routine noise unless it changes the picture.
+
+Format as markdown:
+## Briefing
+2-5 short bullets, most important first.
+## What to watch
+Bullets: `TICKER` - why it matters and the possible price impact.
+## Noise / low impact
+Bullets, or `None`.
+
+Be scannable and factual. No filler, no disclaimers, no buy/sell instructions.
+"""
 
 # The report skeleton, held to the same shape as the roomies report so the two
 # read alike; the data follows the final "Data:" line.
@@ -551,6 +576,38 @@ def _category_summary(rows: Sequence[Mapping[str, Any]], key: str, label: str) -
     return f"{label} (stocks per value):\n" + _md_table(
         [label, "Stocks"],
         [(value, str(count)) for value, count in counts.most_common()],
+    )
+
+
+def notifications_report_prompt(alerts: Sequence[Mapping[str, Any]]) -> str:
+    """Build a copy-paste prompt that briefs all unread notifications.
+
+    Every supplied alert is included so the external chatbot sees the full
+    unread context and can decide what is important.
+    """
+    rows = []
+    for alert in alerts:
+        created = alert.get("created_at")
+        when = "-"
+        if isinstance(created, (int, float)):
+            from datetime import datetime
+
+            when = datetime.fromtimestamp(float(created)).strftime("%Y-%m-%d %H:%M")
+        rows.append(
+            (
+                str(alert.get("symbol") or "-"),
+                str(alert.get("severity") or "-"),
+                str(alert.get("kind") or "-"),
+                str(alert.get("title") or "-").replace("|", "\\|").replace("\n", " "),
+                str(alert.get("detail") or "-").replace("|", "\\|").replace("\n", " "),
+                when,
+            )
+        )
+    table = _md_table(["Symbol", "Severity", "Kind", "Title", "Detail", "When"], rows)
+    return (
+        NOTIFICATIONS_REPORT_PROMPT
+        + f"\nUnread notifications ({len(alerts)}):\n"
+        + table
     )
 
 
