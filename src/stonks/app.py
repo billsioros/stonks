@@ -2389,6 +2389,14 @@ def render_notifications(store: SQLiteStore) -> None:
     buy_alerts = [alert for alert in alerts if alert.get("kind") == "buy_opportunity"]
 
     with st.expander(f"🔔 Notifications ({count})", expanded=False):
+        report_view.render_llm_report(
+            scope_key="notifications-llm-report",
+            heading="🧠 AI briefing prompt",
+            prompt=report.notifications_report_prompt(alerts),
+            caption=lambda model: (
+                f"Model: {model} — all {len(alerts)} unread notifications are included."
+            ),
+        )
         if buy_alerts:
             if not st.session_state.get("buy_opps_toasted"):
                 st.toast(
@@ -2410,14 +2418,6 @@ def render_notifications(store: SQLiteStore) -> None:
             f"{len(alerts)} unread alert{'s' if len(alerts) != 1 else ''} "
             f"across {count} ticker{'s' if count != 1 else ''}",
             icon="🔔",
-        )
-        report_view.render_llm_report(
-            scope_key="notifications-llm-report",
-            heading="🧠 AI briefing prompt",
-            prompt=report.notifications_report_prompt(alerts),
-            caption=lambda model: (
-                f"Model: {model} — all {len(alerts)} unread notifications are included."
-            ),
         )
 
         severity_icons = {"good": "🟢", "warn": "🟠", "info": "🔵"}
