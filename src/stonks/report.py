@@ -99,6 +99,8 @@ One bullet per symbol mentioned: `TICKER` - consolidated catalysts and \
 possible price impact.
 ## Noise / low impact
 One bullet per symbol, or `None`. Consolidate duplicates.
+## TL;DR
+One short sentence: the single most important takeaway.
 
 Be scannable and factual. No filler, no disclaimers, no buy/sell instructions.
 """
