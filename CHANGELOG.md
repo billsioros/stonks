@@ -2,6 +2,14 @@
 
 <!-- version list -->
 
+## v2.17.1 (2026-12-16)
+
+### Bug Fixes
+
+- Tighten AI report prompts for screener and symbol memos
+  ([`1ce5000`](https://github.com/billsioros/stonks/commit/1ce50003696818a6b1ebc770fbbe8381d0505c6f))
+
+
 ## v2.17.0 (2026-12-15)
 
 ### Bug Fixes
